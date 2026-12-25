@@ -158,6 +158,7 @@ impl Director {
         match self.fur {
             Fur::Black => 1.06,
             Fur::Orange => 0.88,
+            Fur::Tabby => 0.97,
         }
     }
 

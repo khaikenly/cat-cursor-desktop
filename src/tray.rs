@@ -85,6 +85,7 @@ fn items(view: &View) -> Vec<Item> {
     let mut items = vec![
         cat("Black cat", Fur::Black),
         cat("Orange striped cat", Fur::Orange),
+        cat("Brown tabby cat", Fur::Tabby),
         Item::Separator,
         check("Sound", settings.sound, Command::Sound),
         check("Show yarn", settings.yarn, Command::Yarn),
@@ -214,7 +215,7 @@ mod tests {
     }
 
     #[test]
-    fn has_the_items_of_the_electron_version() {
+    fn has_the_items_of_the_electron_version_and_the_tabby() {
         let settings = Settings { hotkey: Some("Ctrl+Super+C".into()), size: 3.0, ..Default::default() };
         let mut view = View {
             settings: &settings,
@@ -229,6 +230,7 @@ mod tests {
         let expected = [
             on("Black cat"),
             on("Orange striped cat"),
+            on("Brown tabby cat"),
             on("Sound"),
             on("Show yarn"),
             off("Cat size: 300%"),
@@ -244,7 +246,7 @@ mod tests {
         assert_eq!(labels(&view), expected);
         view.hotkey_active = false;
         view.paused_for = Some("vlc");
-        assert_eq!(labels(&view)[9], off("Paused while vlc is in front"));
+        assert_eq!(labels(&view)[10], off("Paused while vlc is in front"));
         assert!(labels(&view).contains(&on("Change hotkey (Ctrl+Win+C, taken by another app)…")));
         view.recording = true;
         assert!(labels(&view).contains(&on("Change hotkey (Ctrl+Win+C)…")));

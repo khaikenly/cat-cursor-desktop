@@ -8,7 +8,7 @@ This is a native Rust version of the Electron app. It is a single `.exe` of abou
 
 You need 64-bit Windows 10 (version 1703 or later) or Windows 11. The app has been tested on Windows 11.
 
-1. Get `CatCursor-<version>-portable.exe` from the project's releases, or [build it yourself](#build-from-source).
+1. Get `CatCursor-<version>-stable.exe` from the [latest release](https://github.com/khaikenly/cat-cursor-desktop/releases/latest), or [build it yourself](#build-from-source).
 2. Move it to a folder where it can stay, for example `%LOCALAPPDATA%\Programs\Cat Cursor`.
 3. Double-click it. The cat appears, and a cat icon shows up next to the clock. If you don't see the icon, look behind the **^** arrow.
 
@@ -32,7 +32,7 @@ Click the icon to show or hide the cat. Right-click it for the menu:
 
 | Menu item | What it does |
 | --- | --- |
-| Black cat / Orange striped cat | Chooses the cat |
+| Black cat / Orange striped cat / Brown tabby cat | Chooses the cat |
 | Sound | Turns meows, purring and other sounds on or off |
 | Show yarn | Shows a ball of yarn that the cat can push and carry |
 | Bigger / Smaller / Reset size | Sizes from 40% to 300% |
@@ -87,7 +87,7 @@ $env:RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix $HOME=~"
 cargo build --release
 Remove-Item Env:RUSTFLAGS
 New-Item -ItemType Directory -Force dist | Out-Null
-Copy-Item target\release\cat-native.exe "dist\CatCursor-$version-portable.exe"
+Copy-Item target\release\cat-native.exe "dist\CatCursor-$version-stable.exe"
 ```
 
 To release a new version, change `version` in `Cargo.toml` first. The version shown in the file's properties comes from there.

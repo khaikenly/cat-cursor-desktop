@@ -1,4 +1,4 @@
-//! The cat's colours, and the orange cat's stripes.
+//! The cats' colours and stripes.
 
 use std::f64::consts::TAU;
 
@@ -32,6 +32,7 @@ pub enum Fur {
     #[default]
     Black,
     Orange,
+    Tabby,
 }
 
 impl Fur {
@@ -39,6 +40,7 @@ impl Fur {
         match self {
             Self::Black => &BLACK,
             Self::Orange => &ORANGE,
+            Self::Tabby => &TABBY,
         }
     }
 }
@@ -62,6 +64,18 @@ pub const ORANGE: Coat = Coat {
     pupil: Some(0x1D0D04),
     spinner: (0xFFFFFF, 0xBE5C14),
     stripe: Some(0xC55F14),
+    mouth: 0x6B1420,
+};
+
+/// Not one of the original's cats. The colours come from a photo of a real one.
+pub const TABBY: Coat = Coat {
+    fur: 0xA37D5A,
+    rim: 0x5A4330,
+    eye: 0xC2D67A,
+    lid: 0x2A1C12,
+    pupil: Some(0x17120B),
+    spinner: (0xFFFFFF, 0x5A4330),
+    stripe: Some(0x35261B),
     mouth: 0x6B1420,
 };
 
