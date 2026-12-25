@@ -1,0 +1,3 @@
+# The app also runs on computers without the Visual C++ runtime
+[target.'cfg(target_env = "msvc")']
+rustflags = ["-C", "target-feature=+crt-static"]
