@@ -1,0 +1,700 @@
+//! What happens on the screen: the cat, the ball of yarn and the small marks
+//! around them, driven by mouse events. Positions are in page pixels from the
+//! display's corner, times in seconds.
+
+use std::f64::consts::TAU;
+
+use crate::{
+    cat::{Cat, Placed, Side, State},
+    clips::Clip,
+    math::{mix, smooth},
+    mouse::Button,
+    ops::{Line, Ops},
+    pose::ROOT_YAW,
+    rig::{CE, SE},
+    volume::Volume,
+    yarn::Yarn,
+};
+
+/// Room above and below that the yarn and the volume pill keep clear
+const TOP: f64 = 74.0;
+const BOTTOM: f64 = 160.0;
+/// How far the mouse moves with a button down before it counts as dragging
+const DRAG_START: f64 = 4.0;
+/// and how long the button is down before the cat takes the yarn anyway
+const DRAG_WAIT: f64 = 0.22;
+const RIPPLE_SECONDS: f64 = 0.5;
+
+/// Something to hear
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Event {
+    Hit(Side),
+    Meow { loud: f64 },
+    Changed { from: State, to: State },
+}
+
+/// The cat starts large in the middle of the screen, then goes to the mouse
+struct Intro {
+    t: f64,
+    /// 0 in the middle, 1 at the mouse
+    k: f64,
+    loading: bool,
+}
+
+const INTRO_LOADED: f64 = 1.6;
+const INTRO_MOVES: f64 = 1.8;
+const INTRO_ENDS: f64 = 2.55;
+
+struct Press {
+    x: f64,
+    y: f64,
+    since: f64,
+    /// The cat holds it
+    held: bool,
+    /// For how long
+    t: f64,
+}
+
+/// A press on a file: the cat holds it once it's dragged
+struct FilePress {
+    x: f64,
+    y: f64,
+    tried: bool,
+    held: bool,
+}
+
+struct Ripple {
+    x: f64,
+    y: f64,
+    t: f64,
+    size: f64,
+}
+
+pub struct Stage {
+    width: f64,
+    height: f64,
+    pub cat: Cat,
+    pub yarn: Yarn,
+    show_yarn: bool,
+    reduced_motion: bool,
+    /// Chosen by the user
+    size: f64,
+    intro: Option<Intro>,
+    /// The cat follows the mouse
+    attached: bool,
+    mouse: Option<(f64, f64)>,
+    over_menu: bool,
+    /// 0 normally, 1 when shrunk over a menu
+    shrink: f64,
+    yarn_press: Option<Press>,
+    file_press: Option<FilePress>,
+    ripples: Vec<Ripple>,
+    /// How visible the pointer dot is
+    dot: f64,
+    /// The cat has just held the yarn, so it's drawn over the cat's paws
+    yarn_held: bool,
+    /// Where the cat stood before, on the floor
+    cat_before: Option<(f64, f64)>,
+    pub volume: Volume,
+    pub placed: Option<Placed>,
+    events: Vec<Event>,
+}
+
+impl Stage {
+    pub fn new(width: f64, height: f64, size: f64, reduced_motion: bool) -> Self {
+        let (x, y) = (width / 2.0 - 34.0, height * 0.54);
+        let small = width.min(height) < 560.0;
+        let mut stage = Self {
+            width,
+            height,
+            cat: Cat::new(x, y, 1.0, reduced_motion),
+            yarn: Yarn::new(width, top(small), height - BOTTOM, yarn_scale(small)),
+            show_yarn: true,
+            reduced_motion,
+            size,
+            intro: Some(Intro { t: 0.0, k: 0.0, loading: true }),
+            attached: false,
+            mouse: None,
+            over_menu: false,
+            shrink: 0.0,
+            yarn_press: None,
+            file_press: None,
+            ripples: Vec::new(),
+            dot: 0.0,
+            yarn_held: false,
+            cat_before: None,
+            volume: Volume::default(),
+            placed: None,
+            events: Vec::new(),
+        };
+        stage.cat = Cat::new(x, y, stage.intro_scale() * size, reduced_motion);
+        stage.cat.set_bounds(width, height);
+        stage.cat.set_loading(true);
+        stage
+    }
+
+    fn is_small(&self) -> bool {
+        self.width.min(self.height) < 560.0
+    }
+
+    /// Page pixels per cat unit at size 100%
+    fn scale(&self) -> f64 {
+        if self.is_small() { 1.3 } else { 1.16 }
+    }
+
+    fn intro_scale(&self) -> f64 {
+        (self.width / 185.0).min((self.height - 220.0) / 138.0).min(3.9)
+    }
+
+    /// The part between the clear rooms
+    fn middle(&self) -> f64 {
+        (top(self.is_small()) + self.height - BOTTOM) / 2.0
+    }
+
+    // What the user changes
+
+    pub fn resize(&mut self, width: f64, height: f64) {
+        (self.width, self.height) = (width, height);
+        self.cat.set_bounds(width, height);
+        self.shrink = 0.0;
+        if self.intro.is_none() {
+            self.apply_scale();
+        }
+        let small = self.is_small();
+        self.yarn.set_bounds(width, top(small), height - BOTTOM, yarn_scale(small));
+        self.cat_before = None;
+    }
+
+    fn apply_scale(&mut self) {
+        self.cat.set_scale(self.scale() * (1.0 - 0.42 * self.shrink) * self.size);
+    }
+
+    pub fn set_size(&mut self, size: f64) {
+        self.size = size;
+        if self.intro.is_none() {
+            self.apply_scale();
+        }
+    }
+
+    pub fn set_show_yarn(&mut self, on: bool) {
+        self.show_yarn = on;
+        self.cat_before = None;
+        if !on && self.yarn_press.take().is_some_and(|p| p.held) {
+            self.cat.drop();
+        }
+    }
+
+    pub fn set_reduced_motion(&mut self, on: bool) {
+        self.reduced_motion = on;
+        self.cat.set_reduced_motion(on);
+    }
+
+    pub fn set_over_menu(&mut self, on: bool) {
+        self.over_menu = on;
+    }
+
+    // The mouse
+
+    pub fn mouse_moved(&mut self, x: f64, y: f64, at: f64) {
+        self.mouse = Some((x, y));
+        let far = |from: (f64, f64)| (x - from.0).hypot(y - from.1) > DRAG_START;
+        if self.yarn_press.as_ref().is_some_and(|p| !p.held && far((p.x, p.y))) {
+            self.take_yarn();
+        }
+        if self.attached {
+            self.cat.mouse_moved(x, y, at);
+        }
+        if let Some(loud) = self.volume.mouse_moved(x, y, self.height, at) {
+            self.meow(loud);
+        }
+        if let Some(press) = self.file_press.as_mut().filter(|p| !p.tried && far((p.x, p.y))) {
+            press.tried = true;
+            press.held = self.cat.grab(2.0, 0.0);
+        }
+    }
+
+    /// `on_file` is for a left press on a file or folder
+    pub fn pressed(&mut self, button: Button, on_file: bool, x: f64, y: f64, at: f64) {
+        if button == Button::Left && on_file {
+            self.file_press = Some(FilePress { x, y, tried: false, held: false });
+            return;
+        }
+        self.mouse = Some((x, y));
+        if let Some(intro) = &mut self.intro {
+            intro.t = intro.t.max(INTRO_LOADED);
+        }
+        if button == Button::Left && self.yarn_press.is_none() && self.is_on_yarn(x, y) {
+            self.yarn_press = Some(Press { x, y, since: at, held: false, t: 0.0 });
+            return;
+        }
+        if button == Button::Left
+            && let Some(change) = self.volume.pressed(x, y, self.height, at)
+        {
+            if let Some(loud) = change {
+                self.meow(loud);
+            }
+            return;
+        }
+        if self.attached {
+            let side = match button {
+                Button::Left => Side::Left,
+                Button::Right => Side::Right,
+                Button::Middle => Side::Both,
+            };
+            self.cat.press(side, x, y, at);
+        }
+    }
+
+    pub fn released(&mut self, button: Button, x: f64, y: f64, at: f64) {
+        if button == Button::Left {
+            if let Some(press) = self.file_press.take() {
+                if press.held {
+                    self.cat.drop();
+                } else {
+                    self.cat.press(Side::Left, x, y, at);
+                }
+                return;
+            }
+            self.volume.released(at);
+        }
+        if let Some(press) = self.yarn_press.take() {
+            if press.held {
+                self.cat.drop();
+                self.yarn.release();
+            } else if self.attached {
+                self.cat.press(Side::Left, press.x, press.y, at);
+            }
+        }
+    }
+
+    /// Lines, positive is right and down
+    pub fn scrolled(&mut self, dx: i32, dy: i32, at: f64) {
+        const LINE: f64 = 16.0;
+        if self.attached {
+            self.cat.scrolled(f64::from(dx) * LINE, f64::from(dy) * LINE, at);
+        }
+    }
+
+    pub fn volume_key(&mut self, key: crate::volume::Key, repeated: bool, at: f64) {
+        self.volume.key(key, repeated, at);
+        if self.attached {
+            self.meow(if key == crate::volume::Key::Up { 1.0 } else { 0.0 });
+        }
+    }
+
+    fn meow(&mut self, loud: f64) {
+        if self.cat.meow(loud) {
+            self.events.push(Event::Meow { loud });
+        }
+    }
+
+    fn is_on_yarn(&self, x: f64, y: f64) -> bool {
+        let center = self.yarn.center();
+        let away = (x - center.0).hypot(y - center.1);
+        self.show_yarn
+            // Rolling yarn is easier to catch
+            && ((self.yarn.speed() > 25.0 && away < self.yarn.r + 130.0)
+                || away < self.yarn.r + 14.0
+                || self.yarn.tail.iter().any(|t| (x - t.0).hypot(y - t.1 * SE) < 12.0))
+    }
+
+    fn take_yarn(&mut self) {
+        if !self.attached || self.intro.is_some() {
+            return; // tried again each frame
+        }
+        let r = self.yarn.r;
+        if self.cat.grab(r * 1.45 / self.scale(), r * CE) {
+            if let Some(press) = &mut self.yarn_press {
+                press.held = true;
+            }
+        } else {
+            self.yarn_press = None;
+        }
+    }
+
+    // Each frame
+
+    pub fn update(&mut self, dt: f64, now: f64) -> Vec<Event> {
+        let dt = dt.clamp(1e-4, 0.05);
+        self.update_intro(dt, now);
+        let carrying = self.yarn_press.as_ref().is_some_and(|p| p.held);
+        if self.intro.is_none() && !carrying {
+            let goal = f64::from(u8::from(self.over_menu));
+            if self.shrink != goal {
+                let left = goal - self.shrink;
+                self.shrink = if left.abs() < 0.01 { goal } else { self.shrink + left * (1.0 - (-dt / 0.07).exp()) };
+                self.apply_scale();
+            }
+        }
+        if self.yarn_press.as_ref().is_some_and(|p| !p.held && now - p.since >= DRAG_WAIT) {
+            self.take_yarn();
+        }
+
+        let mut placed = self.cat.update(dt, now);
+        if let Some(from) = placed.previous {
+            self.events.push(Event::Changed { from, to: placed.state });
+        }
+        if let Some(side) = placed.hit {
+            self.events.push(Event::Hit(side));
+            self.hit(side, placed.mouse);
+        }
+        if let Some(intro) = &self.intro {
+            let scale = self.intro_scale();
+            let k = intro.k;
+            placed.x = mix(self.width / 2.0 - 14.0 * scale, placed.x, k);
+            placed.y = mix(self.middle() + 48.0 * scale, placed.y, k);
+        }
+        if self.show_yarn {
+            self.update_yarn(dt, &placed);
+        }
+        for ripple in &mut self.ripples {
+            ripple.t += dt;
+        }
+        self.ripples.retain(|r| r.t < RIPPLE_SECONDS);
+
+        let tricks = matches!(placed.state, State::Doing(Clip::SpinFall | Clip::Purr360));
+        let lost = self.mouse.is_some() && self.intro.is_none() && placed.away > if tricks { 16.0 } else { 70.0 };
+        let (goal, time) = if lost { (1.0, 0.1) } else { (0.0, 0.06) };
+        self.dot += (goal - self.dot) * (1.0 - f64::exp(-dt / time));
+        if self.dot < 0.02 {
+            self.dot = 0.0;
+        }
+        self.volume.update(dt, now);
+        self.placed = Some(placed);
+        std::mem::take(&mut self.events)
+    }
+
+    fn update_intro(&mut self, dt: f64, now: f64) {
+        let (big, normal) = (self.intro_scale(), self.scale());
+        let Some(intro) = &mut self.intro else { return };
+        intro.t += dt;
+        if intro.t > INTRO_LOADED && std::mem::take(&mut intro.loading) {
+            self.cat.set_loading(false);
+        }
+        let k = smooth(intro.t, INTRO_MOVES, INTRO_ENDS);
+        intro.k = if self.reduced_motion { f64::from(u8::from(k > 0.5)) } else { k };
+        self.cat.set_scale(mix(big, normal, intro.k) * self.size);
+        if intro.t > INTRO_MOVES && !self.attached {
+            self.attached = true;
+            if let Some((x, y)) = self.mouse {
+                self.cat.mouse_moved(x, y, now);
+            }
+        }
+        if intro.t > INTRO_ENDS {
+            self.intro = None;
+            self.apply_scale();
+        }
+    }
+
+    /// A paw hit the floor: rings spread, and the yarn flies when it's near
+    fn hit(&mut self, side: Side, (x, y): (f64, f64)) {
+        if !self.show_yarn {
+            return;
+        }
+        let scale = self.scale();
+        let strong = if side == Side::Both { 1.4 } else { 1.0 };
+        if !self.reduced_motion {
+            self.ripples.push(Ripple { x, y, t: 0.0, size: scale * strong });
+        }
+        let ball = &mut self.yarn;
+        let (dx, dz) = (ball.x - x, ball.z - y / SE);
+        let away = dx.hypot(dz);
+        if away > ball.r + 26.0 * scale {
+            return;
+        }
+        let aside = match side {
+            Side::Both => 0.0,
+            Side::Left => -0.22,
+            Side::Right => 0.22,
+        };
+        let yaw = self.placed.as_ref().map_or(-std::f64::consts::FRAC_PI_4, |p| p.pose.values()[ROOT_YAW]);
+        let (s, c) = (yaw + aside).sin_cos();
+        let outwards = if away > 4.0 { 0.45 / away } else { 0.0 };
+        let (x, z) = (s + dx * outwards, c + dz * outwards);
+        let l = x.hypot(z);
+        let speed = (760.0 + 160.0 * scale) * strong / if l == 0.0 { 1.0 } else { l };
+        ball.vx *= 0.2;
+        ball.vz *= 0.2;
+        ball.push(x * speed, z * speed, 210.0);
+    }
+
+    fn update_yarn(&mut self, dt: f64, cat: &Placed) {
+        let yaw = cat.pose.root.yaw;
+        let carried = self.yarn_press.as_mut().filter(|p| p.held);
+        let carrying = carried.is_some();
+        if let Some(press) = carried {
+            press.t += dt;
+            // From the mouse into the paws
+            let ball = &mut self.yarn;
+            let mouse = (cat.mouse.0, cat.mouse.1 + ball.r * CE);
+            let (x, y) = cat.grip.map_or(mouse, |grip| {
+                let (px, py) = (grip.x + yaw.sin() * ball.r * 0.85, grip.y + yaw.cos() * ball.r * 0.85 * SE);
+                (mix(mouse.0, px, grip.strength), mix(mouse.1, py, grip.strength))
+            });
+            let k = (1.0 - (-dt / 0.035).exp()).max((press.t / 0.3).min(1.0));
+            ball.carry(mix(ball.x, x, k), mix(ball.z, y / SE, k), dt);
+            self.cat_before = None;
+        } else if self.intro.is_none() && !self.mouse.is_some_and(|m| self.is_aimed_at(m)) {
+            self.nudge_yarn(dt, cat);
+        } else {
+            self.cat_before = None;
+        }
+        let ball = &self.yarn;
+        let near = (ball.x - cat.x).hypot(ball.z - cat.y / SE) < 30.0 * cat.scale + ball.r;
+        self.yarn_held = (cat.grip.is_some() && (carrying || self.yarn_held)) || (self.yarn_held && near);
+        self.yarn.step(dt, carrying);
+    }
+
+    /// The mouse is about to press the yarn, so the cat shouldn't kick it away
+    fn is_aimed_at(&self, (x, y): (f64, f64)) -> bool {
+        let center = self.yarn.center();
+        (x - center.0).hypot(y - center.1) < self.yarn.r + 34.0
+    }
+
+    /// The walking cat pushes the yarn out of its way
+    fn nudge_yarn(&mut self, dt: f64, cat: &Placed) {
+        let here = (cat.x, cat.y / SE);
+        let before = self.cat_before.replace(here).unwrap_or(here);
+        let speed = ((here.0 - before.0) / dt, (here.1 - before.1) / dt);
+        let ball = &mut self.yarn;
+        if ball.y > ball.r * 1.5 {
+            return;
+        }
+        let (s, c) = cat.pose.root.yaw.sin_cos();
+        let (dx, dz) = (ball.x - here.0 - s * 6.0 * cat.scale, ball.z - here.1 - c * 6.0 * cat.scale);
+        let away = dx.hypot(dz);
+        let away = if away == 0.0 { 1.0 } else { away };
+        let reach = 13.0 * cat.scale + ball.r;
+        if away >= reach {
+            return;
+        }
+        let (ux, uz) = (dx / away, dz / away);
+        ball.x += ux * (reach - away);
+        ball.z += uz * (reach - away);
+        let push = (speed.0 - ball.vx) * ux + (speed.1 - ball.vz) * uz;
+        if push > 0.0 {
+            ball.push(ux * push * 1.12, uz * push * 1.12, if push > 500.0 { 90.0 } else { 0.0 });
+        }
+    }
+
+    /// The mouse is no longer watched, so nothing can stay held
+    pub fn let_go(&mut self) {
+        let held = self.yarn_press.take().is_some_and(|p| p.held) | self.file_press.take().is_some_and(|p| p.held);
+        if held {
+            self.cat.drop();
+        }
+        self.over_menu = false;
+    }
+
+    // What to show
+
+    pub fn yarn_in_front(&self) -> bool {
+        !self.yarn_held && self.placed.as_ref().is_some_and(|cat| self.yarn.z * SE > cat.y)
+    }
+
+    pub fn shows_yarn(&self) -> bool {
+        self.show_yarn
+    }
+
+    /// Rings where a paw hit and the dot where the mouse is
+    pub fn marks(&self) -> Ops {
+        let mut out = Ops::default();
+        for ripple in &self.ripples {
+            let t = ripple.t / RIPPLE_SECONDS;
+            let r = ripple.size * (8.0 + 34.0 * (1.0 - (1.0 - t).powi(3)));
+            let shape = || {
+                let mut line = Line::default();
+                line.ellipse((ripple.x, ripple.y), r, r * SE);
+                line
+            };
+            out.fill(shape(), 0, 0.07 * (1.0 - t));
+            out.stroke(shape(), 0xF6F6F3, 1.0 - t, 2.5 * (1.0 - t) + 0.5);
+        }
+        if let Some(cat) = self.placed.as_ref().filter(|_| self.dot > 0.0) {
+            for (r, alpha) in [(7.5, 0.1), (6.0, 0.18), (4.5, 0.32)] {
+                let mut line = Line::default();
+                line.arc(cat.mouse, r, 0.0, TAU);
+                out.fill(line, 0x3C3C3A, alpha * self.dot);
+            }
+        }
+        out
+    }
+}
+
+fn top(small: bool) -> f64 {
+    if small { 62.0 } else { TOP }
+}
+
+fn yarn_scale(small: bool) -> f64 {
+    if small { 1.2 } else { 1.15 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DT: f64 = 1.0 / 75.0;
+
+    struct Play {
+        stage: Stage,
+        now: f64,
+        events: Vec<Event>,
+    }
+
+    impl Play {
+        fn new() -> Self {
+            Self { stage: Stage::new(2048.0, 1151.0, 1.0, false), now: 10.0, events: Vec::new() }
+        }
+
+        /// After the intro, with the mouse at `x`, `y`
+        fn ready(x: f64, y: f64) -> Self {
+            let mut play = Self::new();
+            play.stage.mouse_moved(x, y, play.now);
+            play.wait(4.0);
+            play
+        }
+
+        fn wait(&mut self, seconds: f64) {
+            for _ in 0..(seconds / DT) as usize {
+                self.now += DT;
+                let events = self.stage.update(DT, self.now);
+                self.events.extend(events);
+            }
+        }
+
+        /// Moves in a straight line
+        fn drag(&mut self, from: (f64, f64), to: (f64, f64), seconds: f64) {
+            let n = (seconds / DT) as usize;
+            for i in 1..=n {
+                let t = i as f64 / n as f64;
+                self.stage.mouse_moved(mix(from.0, to.0, t), mix(from.1, to.1, t), self.now);
+                self.wait(DT * 1.01);
+            }
+        }
+
+        fn state(&self) -> State {
+            self.stage.placed.as_ref().unwrap().state
+        }
+
+        fn went_through(&self, state: State) -> bool {
+            self.events.iter().any(|e| matches!(e, Event::Changed { to, .. } if *to == state))
+        }
+    }
+
+    #[test]
+    fn starts_large_in_the_middle_then_goes_to_the_mouse() {
+        let mut play = Play::new();
+        play.stage.mouse_moved(400.0, 700.0, play.now);
+        play.wait(1.0);
+        let cat = play.stage.placed.as_ref().unwrap();
+        assert!((cat.x - (1024.0 - 14.0 * 3.9)).abs() < 1.0 && cat.scale == 3.9, "{} {}", cat.x, cat.scale);
+        assert_eq!(cat.state, State::Doing(Clip::Loading));
+        play.wait(3.0);
+        let cat = play.stage.placed.as_ref().unwrap();
+        assert_eq!(cat.scale, 1.16);
+        assert!(cat.away < 5.0, "{}", cat.away);
+    }
+
+    #[test]
+    fn a_press_ends_the_loading_part_of_the_intro() {
+        let mut play = Play::new();
+        play.wait(0.2);
+        play.stage.pressed(Button::Left, false, 300.0, 300.0, play.now);
+        play.wait(0.3);
+        assert!(play.stage.attached);
+    }
+
+    #[test]
+    fn shrinks_over_menus_and_keeps_the_users_size() {
+        let mut play = Play::ready(600.0, 600.0);
+        play.stage.set_size(1.5);
+        play.stage.set_over_menu(true);
+        play.wait(1.0);
+        let scale = |p: &Play| p.stage.placed.as_ref().unwrap().scale;
+        assert!((scale(&play) - 1.16 * 0.58 * 1.5).abs() < 1e-9);
+        play.stage.set_over_menu(false);
+        play.wait(1.0);
+        assert!((scale(&play) - 1.16 * 1.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn holds_a_dragged_file_and_swats_a_clicked_one() {
+        let mut play = Play::ready(600.0, 600.0);
+        play.stage.pressed(Button::Left, true, 600.0, 600.0, play.now);
+        play.drag((600.0, 600.0), (640.0, 600.0), 0.3);
+        assert_eq!(play.state(), State::Stretch);
+        play.stage.released(Button::Left, 640.0, 600.0, play.now);
+        play.wait(1.0);
+        assert_ne!(play.state(), State::Stretch);
+        assert!(!play.went_through(State::Doing(Clip::PawLeft)));
+
+        play.stage.pressed(Button::Left, true, 640.0, 600.0, play.now);
+        play.stage.released(Button::Left, 640.0, 600.0, play.now);
+        play.wait(0.5);
+        assert!(play.went_through(State::Doing(Clip::PawLeft)));
+        assert!(play.events.contains(&Event::Hit(Side::Left)));
+    }
+
+    #[test]
+    fn carries_the_yarn_and_drops_it() {
+        let mut play = Play::ready(600.0, 600.0);
+        let ball = play.stage.yarn.center();
+        play.drag((600.0, 600.0), ball, 1.0);
+        play.wait(0.5);
+        let ball = play.stage.yarn.center();
+        play.stage.mouse_moved(ball.0, ball.1, play.now);
+        play.stage.pressed(Button::Left, false, ball.0, ball.1, play.now);
+        play.drag(ball, (900.0, 500.0), 1.0);
+        play.wait(0.6);
+        let carried = play.stage.yarn.center();
+        assert!((carried.0 - 900.0).hypot(carried.1 - 500.0) < 60.0, "{carried:?}");
+        play.stage.released(Button::Left, 900.0, 500.0, play.now);
+        play.wait(0.5);
+        assert!(play.stage.yarn_press.is_none());
+        assert_ne!(play.state(), State::Stretch);
+    }
+
+    #[test]
+    fn a_swat_next_to_the_yarn_sends_it_flying() {
+        let mut play = Play::ready(600.0, 600.0);
+        let ball = play.stage.yarn.center();
+        // Just outside the part that would start a drag
+        let at = (ball.0 - 38.0, ball.1 + 10.0);
+        play.drag((600.0, 600.0), at, 1.0);
+        play.wait(0.3);
+        let before = play.stage.yarn.x;
+        play.stage.pressed(Button::Right, false, at.0, at.1, play.now);
+        play.wait(1.0);
+        assert!((play.stage.yarn.x - before).abs() > 40.0, "{before} {}", play.stage.yarn.x);
+    }
+
+    #[test]
+    fn hidden_yarn_is_left_alone() {
+        let mut play = Play::ready(600.0, 600.0);
+        play.stage.set_show_yarn(false);
+        let ball = play.stage.yarn.center();
+        play.stage.pressed(Button::Left, false, ball.0, ball.1, play.now);
+        play.wait(0.5);
+        assert!(play.stage.yarn_press.is_none() && play.stage.ripples.is_empty());
+        assert!(play.went_through(State::Doing(Clip::PawLeft)));
+    }
+
+    #[test]
+    fn stands_at_the_bottom_when_the_mouse_is_below_the_page() {
+        let mut play = Play::ready(600.0, 600.0);
+        play.drag((600.0, 600.0), (700.0, 1190.0), 1.0);
+        play.wait(1.5);
+        let cat = play.stage.placed.as_ref().unwrap();
+        // The middle of its body is a little behind the paws
+        assert!((1120.0..=1151.0).contains(&cat.y), "{}", cat.y);
+    }
+
+    #[test]
+    fn volume_keys_make_it_meow() {
+        let mut play = Play::ready(600.0, 600.0);
+        play.stage.volume_key(crate::volume::Key::Up, false, play.now);
+        play.wait(0.3);
+        assert_eq!(play.state(), State::Meow);
+        assert!(play.events.contains(&Event::Meow { loud: 1.0 }));
+    }
+}
