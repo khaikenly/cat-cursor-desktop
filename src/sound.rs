@@ -159,6 +159,8 @@ impl Director {
             Fur::Black => 1.06,
             Fur::Orange => 0.88,
             Fur::Tabby => 0.97,
+            Fur::Grey => 1.01,
+            Fur::Calico => 1.12,
         }
     }
 

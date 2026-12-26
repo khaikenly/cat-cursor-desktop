@@ -10,6 +10,7 @@ use crate::{
     face,
     math::{V3, bezier, mix, smooth, v3},
     ops::{Line, Op, Ops},
+    patches::{Patches, Placed},
     pose::Pose,
     rig::{
         CE, EAR_HEIGHT, LegJoints, SE, SKULL, Skeleton, TAIL_JOINTS, ear_slice, project, solve, spine_at, tail_radius,
@@ -30,11 +31,11 @@ const SHADOW_STEP: usize = 4;
 const MARGIN: f64 = 7.0;
 const FAR: f32 = 30.0;
 
-const BODY: usize = 0; // 1 to 4 are the legs
+pub const BODY: usize = 0; // 1 to 4 are the legs
 pub const TAIL: usize = 5;
 pub const HEAD: usize = 6;
-const EAR_LEFT: usize = 7;
-const EAR_RIGHT: usize = 8;
+pub const EAR_LEFT: usize = 7;
+pub const EAR_RIGHT: usize = 8;
 const PARTS: usize = 9;
 
 /// Symmetric 3x3 matrix describing an ellipsoid
@@ -204,6 +205,13 @@ impl Shaper {
         if let Some(stripe) = coat.stripe {
             out.clip = out.list.last().map(|fur| fur.path.clone());
             coat::stripes(&mut out, self, &s, pose, stripe, fine);
+            out.clip = None;
+        }
+        if !coat.patches.is_empty() {
+            out.clip = out.list.last().map(|fur| fur.path.clone());
+            for patches in coat.patches {
+                self.patches(&mut out, &s, patches);
+            }
             out.clip = None;
         }
         face::draw(&mut out, self, &s, pose, coat, scale, fine);
@@ -563,6 +571,104 @@ impl Shaper {
         front
     }
 
+    /// The point in space on the skin of these parts, and how far the cell is
+    /// from where that skin is seen: other parts may be in front. Just outside
+    /// the cat, the skin of the nearest part goes on.
+    fn skin_at(&self, blobs: &[&Blob], cell: usize, (x, y): (f64, f64), parts: u32) -> (V3, f64) {
+        // How far inside (up to 0) and how close to the viewer each part is
+        let mut best = [(-1e9f64, -1e9f64); PARTS];
+        for b in blobs {
+            let best = &mut best[b.part];
+            let (dx, dy) = (x - b.u, y - b.v);
+            let inside = 1.0 - (dx * dx * b.ia + 2.0 * dx * dy * b.ib + dy * dy * b.ic);
+            if inside.min(0.0) < best.0 {
+                continue;
+            }
+            let depth = b.depth + b.du * dx + b.dv * dy + (inside.max(0.0) * b.bulge).sqrt();
+            if inside.min(0.0) > best.0 || depth > best.1 {
+                *best = (inside.min(0.0), depth);
+            }
+        }
+        let away = |part: usize| f64::from(self.fields[part][cell]);
+        let is_own = |part: &usize| (parts >> part) & 1 == 1;
+        let (mut own, mut skin) = (f64::MAX, (-1e9, -1e9));
+        for part in (0..PARTS).filter(is_own) {
+            own = own.min(away(part));
+            if best[part] > skin {
+                skin = best[part];
+            }
+        }
+        let depth = skin.1;
+        let hidden = (0..PARTS)
+            .filter(|part| !is_own(part))
+            .map(|part| {
+                let other = away(part);
+                let next_to = own - other.max(0.0);
+                if best[part] > skin { next_to.max(-other) } else { next_to }
+            })
+            .fold(-1e9, f64::max);
+        (v3(x, depth * SE - y * CE, y * SE + depth * CE), hidden)
+    }
+
+    fn patches(&mut self, out: &mut Ops, s: &Skeleton, patches: &Patches) {
+        // Every second cell is enough for their soft shapes. Always the same
+        // ones, so that the edges don't tremble when the grid grows.
+        let all = self.grid;
+        let odd = |origin: f64| (origin / all.cell).round().rem_euclid(2.0) as usize;
+        let (left, top) = (odd(all.x), odd(all.y));
+        let g = Grid {
+            cell: all.cell * 2.0,
+            x: all.x + left as f64 * all.cell,
+            y: all.y + top as f64 * all.cell,
+            w: (all.w - left).div_ceil(2),
+            h: (all.h - top).div_ceil(2),
+        };
+        let mut field = std::mem::take(&mut self.scratch);
+        // Beyond one cell, only the sign matters
+        let limit = g.cell * 1.2;
+        field[..g.w * g.h].fill(limit as f32);
+        let mut blobs = Vec::new();
+        for patch in patches.list {
+            let patch: Placed = patch.place(s);
+            let ((x, y), r) = (patch.center(), patch.reach);
+            let cells = |middle: f64, origin: f64, count: usize| {
+                let first = ((middle - r - origin) / g.cell).floor().max(0.0) as usize;
+                let last = ((middle + r - origin) / g.cell).ceil().clamp(0.0, (count - 1) as f64) as usize;
+                first..=last
+            };
+            // Only the blobs that can touch it
+            blobs.clear();
+            blobs.extend(self.blobs.iter().filter(|b| (b.u - x).hypot(b.v - y) < r + b.reach.sqrt() + 3.0));
+            let own: Vec<_> = (0..PARTS).filter(|part| (patch.parts >> part) & 1 == 1).collect();
+            for row in cells(y, g.y, g.h) {
+                for col in cells(x, g.x, g.w) {
+                    let i = (row * 2 + top) * all.w + col * 2 + left;
+                    let at = (g.x + col as f64 * g.cell, g.y + row as f64 * g.cell);
+                    let near = g.cell as f32;
+                    if (at.0 - x).powi(2) + (at.1 - y).powi(2) > r * r
+                        || self.whole[i] > near
+                        || own.iter().all(|&part| self.fields[part][i] > near)
+                    {
+                        continue;
+                    }
+                    let (skin, hidden) = self.skin_at(&blobs, i, at, patch.parts);
+                    let outside = patch.distance(skin).max(hidden);
+                    let out = &mut field[row * g.w + col];
+                    *out = out.min(outside.clamp(-limit, limit) as f32);
+                }
+            }
+        }
+        let mut line = Line::default();
+        for l in trace(&field[..g.w * g.h], 0.0, 1, g.all(), &g, &mut self.links) {
+            // Leaves out specks
+            if size(&l) > 14.0 {
+                line.curve(&l);
+            }
+        }
+        self.scratch = field;
+        out.fill(line, patches.color, 1.0);
+    }
+
     /// Light edges where a limb, the head or an ear overlaps what's behind it
     fn rim(&mut self, out: &mut Ops, s: &Skeleton, scale: f64, color: u32) {
         let thickness = (1.0 / scale).max(0.85);
@@ -835,6 +941,12 @@ fn trace(field: &[f32], level: f32, rounds: usize, area: Area, g: &Grid, links: 
         out.push(line);
     }
     out
+}
+
+/// The area inside a closed line
+fn size(line: &Loop) -> f64 {
+    let after = line.iter().cycle().skip(1);
+    line.iter().zip(after).map(|(a, b)| a.0 * b.1 - b.0 * a.1).sum::<f64>().abs() / 2.0
 }
 
 /// Closes gaps and removes specks along the line, then averages

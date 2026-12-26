@@ -155,7 +155,13 @@ mod tests {
     #[test]
     #[ignore = "makes pictures for people to check"]
     fn picture() {
-        for (name, coat) in [("black", &coat::BLACK), ("orange", &coat::ORANGE), ("tabby", &coat::TABBY)] {
+        for (name, coat) in [
+            ("black", &coat::BLACK),
+            ("orange", &coat::ORANGE),
+            ("tabby", &coat::TABBY),
+            ("grey", &coat::GREY),
+            ("calico", &coat::CALICO),
+        ] {
             let mut stage = Stage::new(900.0, 600.0, 1.0, false);
             let mut now = 0.0;
             stage.mouse_moved(450.0, 300.0, now);
@@ -207,7 +213,13 @@ mod tests {
         use std::time::{Duration, Instant};
         let mut shaper = Shaper::default();
         for clip in [Clip::Idle, Clip::Walk, Clip::Run, Clip::Sleep, Clip::Purr360] {
-            for (name, coat) in [("black", &coat::BLACK), ("orange", &coat::ORANGE), ("tabby", &coat::TABBY)] {
+            for (name, coat) in [
+                ("black", &coat::BLACK),
+                ("orange", &coat::ORANGE),
+                ("tabby", &coat::TABBY),
+                ("grey", &coat::GREY),
+                ("calico", &coat::CALICO),
+            ] {
                 let (mut shaping, mut painting, mut area, mut count) = (Duration::ZERO, Duration::ZERO, 0.0, 0);
                 for i in 0..300 {
                     let mut pose: Pose = clip.pose(f64::from(i % 100) / 100.0, 1.0);

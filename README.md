@@ -32,7 +32,7 @@ Click the icon to show or hide the cat. Right-click it for the menu:
 
 | Menu item | What it does |
 | --- | --- |
-| Black cat / Orange striped cat / Brown tabby cat | Chooses the cat |
+| Black cat / Orange striped cat / Brown tabby cat / Grey tabby cat / Calico cat | Chooses the cat |
 | Sound | Turns meows, purring and other sounds on or off |
 | Show yarn | Shows a ball of yarn that the cat can push and carry |
 | Bigger / Smaller / Reset size | Sizes from 40% to 300% |
@@ -114,7 +114,7 @@ cargo test --release -- --ignored --nocapture frame_cost
 | `main.rs`, `tray.rs`, `recorder.rs`, `settings.rs` | The app: icon, menu, hotkey window and settings |
 | `mouse.rs`, `probe.rs`, `games.rs` | What happens in Windows: mouse, files, menus and full-screen apps |
 | `stage.rs`, `cat.rs`, `yarn.rs`, `clips.rs` | How the cat and the yarn behave and move |
-| `rig.rs`, `shape.rs`, `face.rs`, `effects.rs` | What the cat looks like |
+| `rig.rs`, `shape.rs`, `coat.rs`, `patches.rs`, `face.rs`, `effects.rs` | What the cat looks like |
 | `render.rs`, `painter.rs`, `draw.rs`, `window.rs` | Drawing each frame on the screen |
 | `sound.rs` | Sounds |
 

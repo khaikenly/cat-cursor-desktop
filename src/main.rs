@@ -17,6 +17,7 @@ mod math;
 mod mouse;
 mod ops;
 mod painter;
+mod patches;
 mod pose;
 mod probe;
 mod recorder;

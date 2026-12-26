@@ -75,6 +75,7 @@ fn eye(out: &mut Ops, shaper: &Shaper, s: &Skeleton, pose: &Pose, coat: &Coat, s
     const SIZE: f64 = 5.6;
     const WIDTH: f64 = 1.5;
     let eyes = &pose.eyes;
+    let lid = coat.lids[usize::from(side < 0.0)];
     let look = |v: f64| v.clamp(-1.0, 1.0) * 0.09;
     let spot = Spot::new(shaper, s, side * 0.485 + look(eyes.look_x), 0.12 + look(eyes.look_y), 0.3);
     let alpha = smooth(spot.dot(0.0, 0.0).facing, 0.08, 0.26);
@@ -90,7 +91,7 @@ fn eye(out: &mut Ops, shaper: &Shaper, s: &Skeleton, pose: &Pose, coat: &Coat, s
             let r = (SIZE + 0.5) * (0.06 + 0.94 * t);
             spot.dot(x * r * side, y * r)
         });
-        stroke(out, &spiral.collect::<Vec<_>>(), false, WIDTH * 0.92, thinnest, coat.lid, alpha);
+        stroke(out, &spiral.collect::<Vec<_>>(), false, WIDTH * 0.92, thinnest, lid, alpha);
         return;
     }
     let shut = happy.max(1.0 - smooth(open, 0.3, 0.55)) > 0.5;
@@ -121,7 +122,7 @@ fn eye(out: &mut Ops, shaper: &Shaper, s: &Skeleton, pose: &Pose, coat: &Coat, s
             out.fill(line, pupil, alpha);
         }
     }
-    let color = if shut { coat.lid } else { coat.eye };
+    let color = if shut { lid } else { coat.eye };
     stroke(out, &dots, true, WIDTH * mix(1.0, 1.12, happy), thinnest, color, alpha);
 }
 

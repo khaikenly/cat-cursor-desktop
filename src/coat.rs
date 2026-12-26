@@ -1,4 +1,4 @@
-//! The cats' colours and stripes.
+//! The cats' colours, and their stripes.
 
 use std::f64::consts::TAU;
 
@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     math::{V3, bezier, mix, smooth, v3},
     ops::{Line, Ops},
+    patches::{On, Patch, Patches},
     pose::Pose,
     rig::{CE, SE, SKULL, Skeleton, TAIL_JOINTS, project, spine_at, tail_radius},
     shape::{Shaper, TAIL, body_radii, leg_radius},
@@ -16,12 +17,14 @@ pub struct Coat {
     pub fur: u32,
     pub rim: u32,
     pub eye: u32,
-    /// Closed, happy and dizzy eyes
-    pub lid: u32,
+    /// Closed, happy and dizzy eyes: left, right
+    pub lids: [u32; 2],
     pub pupil: Option<u32>,
     /// Brightest and darkest spoke
     pub spinner: (u32, u32),
     pub stripe: Option<u32>,
+    /// The later ones cover the earlier ones
+    pub patches: &'static [Patches],
     pub mouth: u32,
 }
 
@@ -33,6 +36,8 @@ pub enum Fur {
     Black,
     Orange,
     Tabby,
+    Grey,
+    Calico,
 }
 
 impl Fur {
@@ -41,6 +46,8 @@ impl Fur {
             Self::Black => &BLACK,
             Self::Orange => &ORANGE,
             Self::Tabby => &TABBY,
+            Self::Grey => &GREY,
+            Self::Calico => &CALICO,
         }
     }
 }
@@ -49,10 +56,11 @@ pub const BLACK: Coat = Coat {
     fur: 0x050505,
     rim: 0x414141,
     eye: 0xEAB73C,
-    lid: 0xEAB73C,
+    lids: [0xEAB73C; 2],
     pupil: None,
     spinner: (0xFFFFFF, 0x3E3E3E),
     stripe: None,
+    patches: &[],
     mouth: 0xA32A38,
 };
 
@@ -60,10 +68,11 @@ pub const ORANGE: Coat = Coat {
     fur: 0xEE8E35,
     rim: 0xB4520F,
     eye: 0xFFF3D6,
-    lid: 0x4A1F06,
+    lids: [0x4A1F06; 2],
     pupil: Some(0x1D0D04),
     spinner: (0xFFFFFF, 0xBE5C14),
     stripe: Some(0xC55F14),
+    patches: &[],
     mouth: 0x6B1420,
 };
 
@@ -72,11 +81,54 @@ pub const TABBY: Coat = Coat {
     fur: 0xA37D5A,
     rim: 0x5A4330,
     eye: 0xC2D67A,
-    lid: 0x2A1C12,
+    lids: [0x2A1C12; 2],
     pupil: Some(0x17120B),
     spinner: (0xFFFFFF, 0x5A4330),
     stripe: Some(0x35261B),
+    patches: &[],
     mouth: 0x6B1420,
+};
+
+/// The tabby in grey
+pub const GREY: Coat = Coat {
+    fur: 0x8E9299,
+    rim: 0x4C5057,
+    lids: [0x1F2126; 2],
+    pupil: Some(0x111316),
+    spinner: (0xFFFFFF, 0x4C5057),
+    stripe: Some(0x2C2F35),
+    ..TABBY
+};
+
+/// White with orange and black patches
+pub const CALICO: Coat = Coat {
+    fur: 0xEFE5D6,
+    rim: 0xB5A797,
+    eye: 0xF0C64A,
+    lids: [0xF0C64A, 0x4A1F06],
+    pupil: Some(0x17120B),
+    spinner: (0xFFFFFF, 0x7A6A5A),
+    stripe: None,
+    patches: &[
+        Patches {
+            color: 0xE58A35,
+            list: &[
+                Patch { on: On::Head([-17.0, 19.0, 4.0]), size: [15.0, 26.0, 27.0], seed: 0.7 },
+                Patch { on: On::Back(0.55, 0.75), size: [11.0, 13.0, 12.0], seed: 2.1 },
+                Patch { on: On::Back(0.0, -0.8), size: [11.0, 14.0, 13.0], seed: 4.0 },
+            ],
+        },
+        Patches {
+            color: 0x1C1A19,
+            list: &[
+                Patch { on: On::Head([17.0, 19.0, 4.0]), size: [15.0, 26.0, 27.0], seed: 3.3 },
+                Patch { on: On::Back(0.08, 0.7), size: [10.0, 13.0, 12.0], seed: 5.2 },
+                Patch { on: On::Back(0.62, -0.75), size: [11.0, 13.0, 12.0], seed: 1.4 },
+                Patch { on: On::Tail, size: [40.0; 3], seed: 0.0 },
+            ],
+        },
+    ],
+    mouth: 0xA32A38,
 };
 
 const UP: V3 = v3(0.0, 1.0, 0.0);
