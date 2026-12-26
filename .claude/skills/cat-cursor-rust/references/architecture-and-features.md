@@ -59,7 +59,8 @@ told.
   `src/cat.rs` follows it as usual. Prefer this to new states in `cat.rs`.
 - **The island is painted once** and again only when it changes.
 - **On the desktop:** `src/desktop.rs` keeps the island directly above the desktop
-  window and below every app. It looks again every 0.25 s, because "Show desktop"
+  window and below every app. It looks again every 0.25 s, and at once when another
+  window becomes the active one (`Msg::Front`), because "Show desktop"
   changes the order. On its way to the island, the cat still runs above the apps.
 - **Nothing hooks the mouse** while the cat is hidden, paused or on its island.
 
@@ -87,8 +88,9 @@ to **all** defaults. Tell people who might go back.
    simulated hours for each of six combinations of corner, cat size and island size.
 
 The acts now are strolling, hunting the yarn, carrying it, sitting, sleeping on the
-cushion, and tricks. An act never comes three times in a row, and the cat gets sleepier
-the more it plays.
+cushion, tricks, and scratching the board, mostly right after a nap. An act never comes
+three times in a row, and the cat gets sleepier the more it plays. A paw that hits the
+board sends `Event::Scratch` instead of `Event::Hit`: bits of card fly instead of rings.
 
 ## Add a setting
 

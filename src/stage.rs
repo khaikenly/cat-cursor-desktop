@@ -7,7 +7,7 @@ use std::f64::consts::TAU;
 use crate::{
     cat::{Cat, Placed, Side, State},
     clips::Clip,
-    island::{Corner, Island},
+    island::{CARD_LIGHT, Corner, Island},
     math::{mix, smooth},
     mouse::Button,
     ops::{Line, Ops},
@@ -28,13 +28,22 @@ const DRAG_WAIT: f64 = 0.22;
 const RIPPLE_SECONDS: f64 = 0.5;
 /// How long the island takes to appear and to go away
 const ISLAND_SECONDS: f64 = 0.35;
+/// How long a bit of card stays that the cat scratched off
+const SCRAP_SECONDS: f64 = 0.9;
 
 /// Something to hear
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event {
     Hit(Side),
-    Meow { loud: f64 },
-    Changed { from: State, to: State },
+    /// A paw on the scratching board
+    Scratch,
+    Meow {
+        loud: f64,
+    },
+    Changed {
+        from: State,
+        to: State,
+    },
 }
 
 /// The cat starts large in the middle of the screen, then goes to the mouse
@@ -74,6 +83,28 @@ struct Ripple {
     size: f64,
 }
 
+/// A bit of card that flies off the scratching board. Lengths are in cat
+/// units.
+struct Scrap {
+    /// On the floor, in page pixels
+    from: (f64, f64),
+    /// Its speed there and upwards
+    speed: (f64, f64, f64),
+    turn: f64,
+    t: f64,
+}
+
+impl Scrap {
+    /// Relative to where it started: on the floor and up
+    fn at(&self) -> (f64, f64, f64) {
+        const GRAVITY: f64 = 330.0;
+        let (x, z, up) = self.speed;
+        // It stays where it lands
+        let t = self.t.min(2.0 * up / GRAVITY);
+        (x * t, z * t, (up - GRAVITY / 2.0 * t) * t)
+    }
+}
+
 pub struct Stage {
     width: f64,
     height: f64,
@@ -93,6 +124,9 @@ pub struct Stage {
     yarn_press: Option<Press>,
     file_press: Option<FilePress>,
     ripples: Vec<Ripple>,
+    scraps: Vec<Scrap>,
+    /// How many there were, which makes each fly differently
+    scrap_count: u32,
     /// How visible the pointer dot is
     dot: f64,
     /// The cat has just held the yarn, so it's drawn over the cat's paws
@@ -132,6 +166,8 @@ impl Stage {
             yarn_press: None,
             file_press: None,
             ripples: Vec::new(),
+            scraps: Vec::new(),
+            scrap_count: 0,
             dot: 0.0,
             yarn_held: false,
             cat_before: None,
@@ -464,8 +500,10 @@ impl Stage {
             self.events.push(Event::Changed { from, to: placed.state });
         }
         if let Some(side) = placed.hit {
-            self.events.push(Event::Hit(side));
-            self.hit(side, placed.mouse);
+            let (x, y) = placed.mouse;
+            let scratches = self.is_home() && self.island.as_ref().is_some_and(|i| i.is_on_board((x, y / SE)));
+            self.events.push(if scratches { Event::Scratch } else { Event::Hit(side) });
+            self.hit(side, (x, y), scratches);
         }
         if let Some(intro) = &self.intro {
             let scale = self.intro_scale();
@@ -480,6 +518,10 @@ impl Stage {
             ripple.t += dt;
         }
         self.ripples.retain(|r| r.t < RIPPLE_SECONDS);
+        for scrap in &mut self.scraps {
+            scrap.t += dt;
+        }
+        self.scraps.retain(|s| s.t < SCRAP_SECONDS);
 
         let tricks = matches!(placed.state, State::Doing(Clip::SpinFall | Clip::Purr360));
         let lost = self.mouse.is_some() && self.intro.is_none() && placed.away > if tricks { 16.0 } else { 70.0 };
@@ -515,15 +557,36 @@ impl Stage {
         }
     }
 
+    /// Bits of card fly away from a paw on the scratching board
+    fn scratch(&mut self, (x, y): (f64, f64)) {
+        for _ in 0..2 {
+            self.scrap_count += 1;
+            // Spreads them evenly without looking regular
+            let spread = |by: f64| (f64::from(self.scrap_count) * by).fract();
+            let (s, c) = (TAU * (0.875 + 0.4 * (spread(0.618) - 0.5))).sin_cos();
+            let speed = 26.0 + 44.0 * spread(0.755);
+            self.scraps.push(Scrap {
+                from: (x, y / SE),
+                speed: (s * speed, c * speed, 60.0 + 55.0 * spread(0.57)),
+                turn: TAU * spread(0.324),
+                t: 0.0,
+            });
+        }
+    }
+
     /// A paw hit the floor: rings spread, and the yarn flies when it's near
-    fn hit(&mut self, side: Side, (x, y): (f64, f64)) {
+    fn hit(&mut self, side: Side, (x, y): (f64, f64), scratches: bool) {
         if !self.shows_yarn() {
             return;
         }
         let scale = self.scale();
         let strong = if side == Side::Both { 1.4 } else { 1.0 };
         if !self.reduced_motion {
-            self.ripples.push(Ripple { x, y, t: 0.0, size: scale * strong });
+            if scratches {
+                self.scratch((x, y));
+            } else {
+                self.ripples.push(Ripple { x, y, t: 0.0, size: scale * strong });
+            }
         }
         let ball = &mut self.yarn;
         let (dx, dz) = (ball.x - x, ball.z - y / SE);
@@ -634,7 +697,8 @@ impl Stage {
     // What to show
 
     pub fn yarn_in_front(&self) -> bool {
-        !self.yarn_held && self.placed.as_ref().is_some_and(|cat| self.yarn.z * SE > cat.y)
+        // Yarn that isn't shown mustn't change the order of the windows
+        self.shows_yarn() && !self.yarn_held && self.placed.as_ref().is_some_and(|cat| self.yarn.z * SE > cat.y)
     }
 
     /// The island always has yarn
@@ -642,7 +706,7 @@ impl Stage {
         self.show_yarn || self.is_home()
     }
 
-    /// Rings where a paw hit and the dot where the mouse is
+    /// Rings where a paw hit, bits of card and the dot where the mouse is
     pub fn marks(&self) -> Ops {
         let mut out = Ops::default();
         for ripple in &self.ripples {
@@ -655,6 +719,16 @@ impl Stage {
             };
             out.fill(shape(), 0, 0.07 * (1.0 - t));
             out.stroke(shape(), 0xF6F6F3, 1.0 - t, 2.5 * (1.0 - t) + 0.5);
+        }
+        let cat = self.cat_scale();
+        for scrap in &self.scraps {
+            let (x, z, up) = scrap.at();
+            let (x, y) = (scrap.from.0 + x * cat, (scrap.from.1 + z * cat) * SE - up * cat);
+            let (s, c) = (scrap.turn + 9.0 * scrap.t.min(0.6)).sin_cos();
+            let corner = |a: f64, b: f64| (x + (a * c - b * s) * cat, y + (a * s + b * c) * 0.7 * cat);
+            let mut line = Line::default();
+            line.polygon([corner(-3.6, -1.8), corner(3.2, -2.3), corner(3.8, 1.7), corner(-2.8, 2.2)]);
+            out.fill(line, CARD_LIGHT, 1.0 - smooth(scrap.t, 0.6, SCRAP_SECONDS));
         }
         if let Some(cat) = self.placed.as_ref().filter(|_| self.dot > 0.0) {
             for (r, alpha) in [(7.5, 0.1), (6.0, 0.18), (4.5, 0.32)] {
@@ -748,6 +822,22 @@ mod tests {
         play.stage.pressed(Button::Left, false, 300.0, 300.0, play.now);
         play.wait(0.3);
         assert!(play.stage.attached);
+    }
+
+    #[test]
+    fn hidden_yarn_never_changes_the_order_of_the_windows() {
+        let mut play = Play::ready(600.0, 600.0);
+        // Up and down past the yarn
+        let in_front = |play: &mut Play| {
+            [(200.0, 100.0), (200.0, 1000.0)].map(|to| {
+                play.stage.mouse_moved(to.0, to.1, play.now);
+                play.wait(4.0);
+                play.stage.yarn_in_front()
+            })
+        };
+        assert_eq!(in_front(&mut play), [true, false]);
+        play.stage.set_show_yarn(false);
+        assert_eq!(in_front(&mut play), [false, false]);
     }
 
     #[test]
@@ -865,7 +955,7 @@ mod tests {
         std::thread::scope(|s| {
             for (corner, sizes, seed) in homes {
                 s.spawn(move || {
-                    let (mut hits, mut widest) = (0, 0.0_f64);
+                    let (mut hits, mut widest, mut scraps) = (0, 0.0_f64, 0);
                     let play = live(corner, sizes, seed, 7200.0, |stage| {
                         let (island, shown) = stage.island().unwrap();
                         assert_eq!(shown, 1.0);
@@ -876,8 +966,13 @@ mod tests {
                         let yarn = away(stage.yarn.x, stage.yarn.z);
                         assert!(yarn < 1.0, "yarn, sizes {sizes:?}: {yarn}");
                         assert!(stage.shows_yarn() && stage.dot == 0.0);
-                        hits += usize::from(cat.hit.is_some() && stage.yarn.speed() > 100.0);
+                        let scratches = island.is_on_board((cat.mouse.0, cat.mouse.1 / SE));
+                        hits += usize::from(cat.hit.is_some() && !scratches && stage.yarn.speed() > 100.0);
+                        scraps = scraps.max(stage.scraps.len());
                     });
+                    let scratches = play.events.iter().filter(|e| **e == Event::Scratch).count();
+                    assert!(scratches > 100, "sizes {sizes:?}: {scratches} scratches in two hours");
+                    assert!((4..=20).contains(&scraps), "{scraps}");
                     // Everything the cat can do
                     for clip in [
                         Clip::Idle,

@@ -8,7 +8,7 @@ use windows::{
         Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
         UI::WindowsAndMessaging::{
             EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongW, GetWindowRect, HWND_BOTTOM, HWND_NOTOPMOST,
-            HWND_TOP, IsWindowVisible, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WS_EX_LAYERED,
+            HWND_TOPMOST, IsWindowVisible, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WS_EX_LAYERED,
             WS_EX_TOPMOST,
         },
     },
@@ -105,6 +105,28 @@ fn judge(
     view
 }
 
+/// Whether another window that can be seen is above one of `ours`
+pub fn is_above(ours: &[HWND]) -> bool {
+    outranks(all().into_iter().map(|window| (ours.contains(&window), move || seen(window).is_some())), ours.len())
+}
+
+/// `windows` from the highest to the lowest, each with whether it's one of
+/// our `count` windows and whether it can be seen
+fn outranks(windows: impl Iterator<Item = (bool, impl FnOnce() -> bool)>, count: usize) -> bool {
+    let mut left = count;
+    for (is_ours, is_seen) in windows {
+        if left == 0 {
+            return false;
+        }
+        if is_ours {
+            left -= 1;
+        } else if is_seen() {
+            return true;
+        }
+    }
+    false
+}
+
 /// Puts `ours`, the highest first, right above the desktop
 pub fn settle(ours: &[HWND]) {
     let place = |window: HWND, after: HWND| {
@@ -117,8 +139,19 @@ pub fn settle(ours: &[HWND]) {
     let mut after = match others.iter().position(|w| seen(*w).is_some_and(|s| s.desktop)) {
         // Explorer isn't running
         None => HWND_BOTTOM,
-        // Nothing but windows that are always on top is above the desktop
-        Some(desktop) => others[..desktop].last().copied().filter(|w| !has(*w, WS_EX_TOPMOST.0)).unwrap_or(HWND_TOP),
+        Some(desktop) => match others[..desktop].last() {
+            Some(app) if !has(*app, WS_EX_TOPMOST.0) => *app,
+            // The desktop is above every app, after "Show desktop". It's also
+            // the active window then, and Windows ignores HWND_TOP from other
+            // programs, but not a window that stops being always on top.
+            _ => {
+                for window in ours.iter().rev() {
+                    place(*window, HWND_TOPMOST);
+                    place(*window, HWND_NOTOPMOST);
+                }
+                return;
+            }
+        },
     };
     for window in ours {
         place(*window, after);
@@ -153,6 +186,20 @@ mod tests {
         // Partly covered, or by something that may be see-through
         assert_eq!(view(&[app([0, 0, 150, 900]), None, DESKTOP]), (true, false));
         assert_eq!(view(&[Some(([0, 0, 900, 900], true, false)), None, DESKTOP]), (true, false));
+    }
+
+    #[test]
+    fn knows_when_something_is_above_the_cat() {
+        let above = |windows: &[(bool, bool)]| {
+            let count = windows.iter().filter(|w| w.0).count();
+            outranks(windows.iter().map(|&(is_ours, is_seen)| (is_ours, move || is_seen)), count)
+        };
+        let (ours, app, hidden) = ((true, false), (false, true), (false, false));
+        // Nothing to do, so clicks leave the order of the windows alone
+        assert!(!above(&[ours, ours, app]));
+        assert!(!above(&[hidden, ours, hidden, ours, app]));
+        assert!(above(&[app, ours, ours, app]));
+        assert!(above(&[ours, app, ours]));
     }
 
     #[test]

@@ -50,6 +50,8 @@ pub enum Msg {
     /// Monitors or their scaling changed
     Displays,
     Visible(bool),
+    /// Another window became the active one, maybe the desktop
+    Front,
     /// The cat lives on the island in this corner and of this size, or follows
     /// the mouse
     Home(Option<(Corner, f64)>),
@@ -61,6 +63,10 @@ const RAISE_AFTER: [f64; 3] = [0.12, 0.35, 0.8];
 
 /// How often to look which windows are above the island
 const LOOK_EVERY: f64 = 0.25;
+/// It's more often for a while after another window became the active one:
+/// "Show desktop" takes a moment to put the desktop above the island
+const LOOK_SOON: f64 = 0.02;
+const LOOK_SOON_FOR: f64 = 0.6;
 
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
@@ -138,14 +144,24 @@ impl Layers {
             .collect()
     }
 
-    fn windows_on_desktop(&self) -> Vec<HWND> {
-        self.on(true).iter().rev().map(|layer| layer.window()).collect()
+    /// The highest first
+    fn windows(&self, desktop: bool) -> Vec<HWND> {
+        self.on(desktop).iter().rev().map(|layer| layer.window()).collect()
     }
 
     /// Puts every layer where it belongs among the other windows
     fn raise(&self) {
         window::raise(self.on(false));
-        desktop::settle(&self.windows_on_desktop());
+        desktop::settle(&self.windows(true));
+    }
+
+    /// The same, but only if something is above the cat. Changing the order
+    /// of windows over a playing video can make them flicker, as Windows may
+    /// show the video on a layer of its own.
+    fn raise_if_needed(&self) {
+        if desktop::is_above(&self.windows(false)) {
+            window::raise(self.on(false));
+        }
     }
 }
 
@@ -159,6 +175,7 @@ struct Renderer {
     badge: Option<Badge>,
     raise_at: Vec<f64>,
     look_at: f64,
+    look_soon_until: f64,
     /// An app hides the island, so there's nothing to draw
     covered: bool,
     store: Arc<Store>,
@@ -191,6 +208,7 @@ pub fn run(messages: &Receiver<Msg>, store: Arc<Store>, sound: Sender<sound::Msg
         badge: None,
         raise_at: Vec::new(),
         look_at: 0.0,
+        look_soon_until: 0.0,
         covered: false,
         store,
         saved_volume: settings.volume,
@@ -214,7 +232,11 @@ impl Renderer {
                 continue;
             }
             if self.covered {
-                match messages.recv_timeout(Duration::from_secs_f64(LOOK_EVERY)) {
+                match messages.recv_timeout(Duration::from_secs_f64(self.look_wait())) {
+                    Ok(Msg::Front) => {
+                        self.look_soon();
+                        self.look_around();
+                    }
                     Ok(message) => {
                         // It may bring the cat back into view
                         self.set_covered(false);
@@ -282,6 +304,7 @@ impl Renderer {
                 }
             }
             Msg::Visible(on) => self.set_visible(on),
+            Msg::Front => self.look_soon(),
             Msg::Home(Some((corner, size))) => {
                 self.stage.go_home(corner, size, pilot::seed(), seconds(Instant::now()));
             }
@@ -322,14 +345,24 @@ impl Renderer {
         }
     }
 
+    fn look_soon(&mut self) {
+        self.look_soon_until = seconds(Instant::now()) + LOOK_SOON_FOR;
+        self.look_at = 0.0;
+    }
+
+    /// Until the next look at the other windows
+    fn look_wait(&self) -> f64 {
+        if seconds(Instant::now()) < self.look_soon_until { LOOK_SOON } else { LOOK_EVERY }
+    }
+
     /// Keeps the island right above the desktop, and rests while an app hides
     /// it
     fn look_around(&mut self) {
         let Some(layers) = &self.layers else { return };
         let Some(area) = layers.island.area() else { return };
-        let view = desktop::look(&layers.windows_on_desktop(), area);
+        let view = desktop::look(&layers.windows(true), area);
         if !view.settled {
-            layers.raise();
+            desktop::settle(&layers.windows(true));
         }
         self.set_covered(view.covered && layers.cat_low && self.badge.is_none());
     }
@@ -391,13 +424,13 @@ impl Renderer {
             eprintln!("Couldn't draw. {err}");
         }
         if now >= self.look_at {
-            self.look_at = now + LOOK_EVERY;
+            self.look_at = now + self.look_wait();
             self.look_around();
         }
         let due = self.raise_at.len();
         self.raise_at.retain(|at| *at > now);
         if let Some(layers) = self.layers.as_ref().filter(|_| self.raise_at.len() < due) {
-            layers.raise();
+            layers.raise_if_needed();
         }
     }
 

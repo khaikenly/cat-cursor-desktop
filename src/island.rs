@@ -3,7 +3,7 @@
 //! Its floor is a circle that looks flat because the page shows the floor
 //! tilted: x goes right and z towards the viewer, both in page pixels.
 
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +22,12 @@ const DEPTH: f64 = 0.28;
 const TOP: f64 = 0.84;
 /// The radius the drawing below is made for
 const DRAWN: f64 = 210.0;
+
+/// Along the scratching board, away from the cat: towards the viewer and to
+/// the left, the way a standing cat looks
+const AHEAD: P = (-FRAC_1_SQRT_2, FRAC_1_SQRT_2);
+/// How wide the board is, for a length of 1
+const BOARD_WIDTH: f64 = 0.66;
 
 /// Where on the page the island is
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -97,12 +103,36 @@ impl Island {
         self.for_paws((x - 30.0 * self.cat, z + 26.0 * self.cat))
     }
 
+    /// The middle of the scratching board, where the paws can reach it
+    pub fn board(&self) -> P {
+        self.for_paws((self.x - 0.42 * self.r, self.z + 0.45 * self.r))
+    }
+
+    /// Half its length
+    fn board_size(&self) -> f64 {
+        (30.0 * self.cat + 11.0).min(self.r * 0.21)
+    }
+
+    /// Where the paws come from, so that the cat looks along the board
+    pub fn before_board(&self) -> P {
+        let (x, z) = self.board();
+        let back = (34.0 * self.cat).max(1.2 * self.board_size());
+        self.for_paws((x - back * AHEAD.0, z - back * AHEAD.1))
+    }
+
+    pub fn is_on_board(&self, (x, z): P) -> bool {
+        let board = self.board();
+        let (dx, dz) = ((x - board.0) / self.board_size(), (z - board.1) / self.board_size());
+        let (along, across) = (dx * AHEAD.0 + dz * AHEAD.1, dx * AHEAD.1 - dz * AHEAD.0);
+        along.abs() <= 1.0 && across.abs() <= BOARD_WIDTH
+    }
+
     /// In a unit of its own; also returns how many page pixels that is
     pub fn draw(&self) -> (Ops, f64) {
         let unit = self.r / DRAWN;
-        let (x, z) = self.cushion();
-        let cushion = ((x - self.x) / unit, (z - self.z) / unit * SE);
-        (draw(cushion, self.cushion_radius() / unit), unit)
+        let on_floor = |(x, z): P| ((x - self.x) / unit, (z - self.z) / unit * SE);
+        let cushion = (on_floor(self.cushion()), self.cushion_radius() / unit);
+        (draw(cushion, (on_floor(self.board()), self.board_size() / unit)), unit)
     }
 }
 
@@ -120,6 +150,11 @@ const LEAVES_DARK: u32 = 0x4C8741;
 const CUSHION: u32 = 0xE98A76;
 const CUSHION_LIGHT: u32 = 0xF4AE9C;
 const CUSHION_DARK: u32 = 0xC96B5A;
+const CARD: u32 = 0xE3C08D;
+const CARD_DARK: u32 = 0xB98D58;
+const CARD_INSIDE: u32 = 0xCDA26B;
+/// Where it's scratched open, and the bits that fly off
+pub const CARD_LIGHT: u32 = 0xF3DFBC;
 
 /// Cut off flat at the bottom
 const UNDERSIDE: [P; 11] = [
@@ -223,7 +258,42 @@ fn crown(grow: f64, by: P) -> Line {
     line
 }
 
-fn draw(cushion: P, cushion_radius: f64) -> Ops {
+/// A flat board of corrugated card in a frame. `size` is half its length.
+fn draw_board(out: &mut Ops, middle: P, size: f64) {
+    let thick = size * 0.13;
+    // From -1 to 1, along the board and across it
+    let at = |along: f64, across: f64, up: f64| {
+        let across = across * BOARD_WIDTH;
+        let (dx, dz) = (along * AHEAD.0 + across * AHEAD.1, along * AHEAD.1 - across * AHEAD.0);
+        (middle.0 + dx * size, middle.1 + dz * size * SE - up)
+    };
+    let corners = [(1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (-1.0, 1.0)];
+    let plate = |k: f64, up: f64| {
+        let mut line = Line::default();
+        line.polygon(corners.map(|(a, b)| at(a * k, b * k, up)));
+        line
+    };
+    out.fill(plate(1.1, -3.0), 0, 0.14);
+    for i in 0..4 {
+        let ((a, b), (c, d)) = (corners[i], corners[(i + 1) % 4]);
+        let mut side = Line::default();
+        side.polygon([at(a, b, 0.0), at(c, d, 0.0), at(c, d, thick), at(a, b, thick)]);
+        out.fill(side, CARD_DARK, 1.0);
+    }
+    out.fill(plate(1.0, thick), CARD, 1.0);
+    let mut inside = Line::default();
+    inside.polygon(corners.map(|(a, b)| at(a * 0.87, b * 0.8, thick)));
+    out.fill(inside, CARD_INSIDE, 1.0);
+    for i in 0..9 {
+        let along = -0.76 + 0.19 * f64::from(i);
+        out.stroke(between(at(along, -0.78, thick), at(along, 0.78, thick)), CARD_DARK, 0.75, size * 0.045);
+    }
+    for (across, from, to) in [(-0.42, -0.3, 0.42), (-0.2, -0.46, 0.3), (0.16, -0.36, 0.5), (0.4, -0.5, 0.2)] {
+        out.stroke(between(at(from, across, thick), at(to, across, thick)), CARD_LIGHT, 0.9, size * 0.06);
+    }
+}
+
+fn draw((cushion, cushion_radius): (P, f64), (board, board_size): (P, f64)) -> Ops {
     let mut out = Ops::default();
 
     // The same light rim as the cat and the yarn have
@@ -262,8 +332,8 @@ fn draw(cushion: P, cushion_radius: f64) -> Ops {
     }
     out.clip = None;
     let hidden = |p: P| {
-        let (dx, dy) = (p.0 - cushion.0, (p.1 - cushion.1) / SE);
-        dx.hypot(dy) < cushion_radius + 12.0
+        let away = |from: P| (p.0 - from.0).hypot((p.1 - from.1) / SE);
+        away(cushion) < cushion_radius + 12.0 || away(board) < board_size + 14.0
     };
     for (x, y) in TUFTS.into_iter().filter(|p| !hidden(*p)) {
         for lean in [-4.5, 0.0, 4.5_f64] {
@@ -277,6 +347,8 @@ fn draw(cushion: P, cushion_radius: f64) -> Ops {
         }
         out.fill(ellipse((x, y), 2.0, 1.6), 0xF2C14B, 1.0);
     }
+
+    draw_board(&mut out, board, board_size);
 
     // Cushion
     let (x, y) = cushion;
@@ -347,6 +419,13 @@ mod tests {
             assert!(away((x, z)) + r + 19.55 < island.r, "{size}");
             // The cushion is far enough from the edge to lie on it
             assert!(away(island.cushion()) + 0.9 * island.cushion_radius() < island.r, "{size}");
+            // So is the scratching board, and the cat doesn't lie on it
+            let (board, cushion) = (island.board(), island.cushion());
+            assert!(away(board) + 1.2 * island.board_size() < island.r, "{size}");
+            let between = (board.0 - cushion.0).hypot(board.1 - cushion.1);
+            assert!(between > island.cushion_radius() + 1.2 * island.board_size(), "{size}");
+            assert!(island.is_on_board(board) && !island.is_on_board(island.before_board()), "{size}");
+            assert!(!island.is_on_board(cushion) && !island.is_on_board((island.x, island.z)), "{size}");
         }
     }
 }

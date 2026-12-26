@@ -43,14 +43,26 @@ The black cat is the cheapest to draw; stripes and patches cost a little more.
 - **Programs without version information** show their file name in Task Manager.
   `app.rc` supplies "Cat Cursor".
 - **Menus open above the cat** a little after the click, so the cat's windows are
-  raised again three times within a second.
+  checked three times within a second and raised if another window is above them.
+- **Needless reordering of windows.** Every click used to raise all windows three times,
+  and hidden yarn still changed their order when the cat walked past it. This is the
+  likely cause of a cat that flickered over YouTube in Chrome, where Windows can show the
+  video on a hardware layer of its own. That flicker can't be seen in a screenshot, so
+  count the `SetWindowPos` calls and ask the user to look. Only reorder windows when
+  `desktop::is_above` says something is above the cat.
+- **The island vanished after Win+D.** "Show desktop" puts the desktop above it and makes
+  the desktop the active window. Windows then ignores `HWND_TOP` from other programs, so
+  the island stayed below. Making a window `HWND_TOPMOST` and then `HWND_NOTOPMOST` does
+  put it back. A foreground event starts this at once, so it's hidden for 1 to 3 frames.
+  Test it with the desktop active; posting command 407 to `Shell_TrayWnd` toggles it.
 
 ## Behaviour
 
 - **The cat and yarn touched the island's edge,** and large cats couldn't reach the
   yarn. The limits must depend on the cat's size. Test the smallest and the largest.
-- **The falling yarn's thread lay on the floor** before the ball did. Look at the
-  frames in between, not only at the start and end.
+- **The falling yarn's thread lay on the floor** apart from the ball. Hiding it until the
+  ball was low wasn't enough, because the ball also bounces. On the island the thread now
+  hangs from the ball. Look at the frames in between, not only at the start and end.
 
 ## Ways of working
 

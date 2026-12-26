@@ -171,6 +171,11 @@ impl Director {
                 let name = if side == Side::Both { Name::Pats } else { Name::Pat };
                 shots.push(self.shot(name, 0.16));
             }
+            // Like stretching, but shorter and higher
+            Event::Scratch => {
+                let shot = self.shot(Name::Rub, 0.3);
+                shots.push(Shot { rate: 1.7 * shot.rate, ..shot });
+            }
             Event::Changed { from, to } => {
                 self.state = to;
                 let falls = to == State::Doing(Clip::SpinFall);
@@ -519,6 +524,16 @@ mod tests {
 
     fn change(from: State, to: State) -> Event {
         Event::Changed { from, to }
+    }
+
+    #[test]
+    fn scratching_sounds_quick_but_not_too_fast_to_play() {
+        let mut d = Director::new(Fur::Black, 5);
+        for i in 0..200 {
+            let shots = d.on_event(Event::Scratch, f64::from(i) * 0.17);
+            // XAudio2 plays at most twice as fast
+            assert!(matches!(shots[..], [Shot { name: Name::Rub, rate: 1.4..2.0 }]), "{shots:?}");
+        }
     }
 
     #[test]

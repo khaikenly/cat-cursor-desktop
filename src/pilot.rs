@@ -54,15 +54,17 @@ enum Act {
     Sit,
     Sleep,
     Trick,
+    Scratch,
 }
 
-const ACTS: [(Act, f64); 6] = [
-    (Act::Stroll, 25.0),
-    (Act::Hunt, 30.0),
+const ACTS: [(Act, f64); 7] = [
+    (Act::Stroll, 23.0),
+    (Act::Hunt, 28.0),
     (Act::Carry, 10.0),
-    (Act::Sit, 15.0),
+    (Act::Sit, 14.0),
     (Act::Sleep, 12.0),
-    (Act::Trick, 8.0),
+    (Act::Trick, 7.0),
+    (Act::Scratch, 6.0),
 ];
 
 /// Speeds are in cat units per second
@@ -210,6 +212,8 @@ impl Pilot {
             match act {
                 _ if again => 0.0,
                 Act::Sleep => weight * (0.2 + 2.0 * self.tired),
+                // What cats like best after a nap
+                Act::Scratch if self.last[0] == Some(Act::Sleep) => weight * 12.0,
                 _ => weight,
             }
         };
@@ -304,6 +308,24 @@ impl Pilot {
                     _ => [Step::Now(Do::Meow(self.dice.within(0.1, 0.7))), Step::Wait(1.3)],
                 };
                 self.steps.extend(steps);
+            }
+            Act::Scratch => {
+                let speed = self.dice.within(60.0, 95.0);
+                self.steps.extend([
+                    Step::Go { to: seen.island.before_board(), speed, bend: 0.0 },
+                    Step::Go { to: seen.island.board(), speed: 60.0, bend: 0.0 },
+                    Step::Wait(self.dice.within(0.2, 0.5)),
+                ]);
+                for _ in 0..self.dice.count(2, 3) {
+                    // One paw after the other, just before the last one is done
+                    for i in 0..self.dice.count(6, 11) {
+                        let side = if i % 2 == 0 { Side::Left } else { Side::Right };
+                        let pause = self.dice.within(0.15, 0.19);
+                        self.steps.extend([Step::Now(Do::Press(side)), Step::Wait(pause)]);
+                    }
+                    let pause = self.dice.within(0.6, 1.3);
+                    self.steps.push_back(Step::Wait(pause));
+                }
             }
         }
     }
@@ -448,6 +470,19 @@ mod tests {
             let share = acts.iter().filter(|a| **a == act).count() as f64 / 30.0;
             assert!((share - weight).abs() < 8.0, "{act:?}: {share}%");
         }
+    }
+
+    #[test]
+    fn scratches_most_after_a_nap() {
+        let after = |last: Act| {
+            let mut pilot = Pilot::new((0.0, 0.0), 3);
+            let choose = |_: &i32| {
+                (pilot.tired, pilot.last) = (0.1, [Some(last), None]);
+                pilot.choose() == Act::Scratch
+            };
+            (0..2000).filter(choose).count()
+        };
+        assert!(after(Act::Sleep) > 700 && after(Act::Stroll) < 250);
     }
 
     #[test]

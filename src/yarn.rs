@@ -292,8 +292,12 @@ impl Yarn {
             line
         };
         let loose_end = || {
-            let points = self.tail.iter().map(|&(x, z)| (x, z * SE - 1.5));
-            let points: Vec<P> = std::iter::once((self.x, self.z * SE - 2.0)).chain(points).collect();
+            // On the island the ball falls from high up. Its thread hangs from
+            // it then, and what's long enough lies on the floor.
+            let lift = if self.circle.is_some() { self.y } else { 0.0 };
+            let up = |i: usize| (lift - i as f64 * r * 0.22).max(0.0) * CE;
+            let points = self.tail.iter().enumerate().map(|(i, &(x, z))| (x, z * SE - 1.5 - up(i + 1)));
+            let points: Vec<P> = std::iter::once((self.x, self.z * SE - 2.0 - up(0))).chain(points).collect();
             let mut line = Line::default();
             line.move_to(points[0].0, points[0].1);
             for two in points[1..].windows(2) {
@@ -304,16 +308,9 @@ impl Yarn {
             line
         };
         let width = r * 0.135;
-        // The loose end lies on the floor, so it isn't there yet when the
-        // ball falls from high up
-        let landed = self.y < r * 3.0;
-        if landed {
-            out.stroke(loose_end(), STICKER, 1.0, width + 5.0);
-        }
+        out.stroke(loose_end(), STICKER, 1.0, width + 5.0);
         out.fill(ball(r + 3.4), STICKER, 1.0);
-        if landed {
-            out.stroke(loose_end(), WOOL, 1.0, width);
-        }
+        out.stroke(loose_end(), WOOL, 1.0, width);
         out.fill(ball(r), WOOL, 1.0);
 
         out.clip = out.list.last().map(|ball| ball.path.clone());
@@ -385,15 +382,32 @@ mod tests {
         let mut yarn = Yarn::new(2048.0, 74.0, 992.0, 1.15);
         yarn.set_circle(Some([400.0, 900.0, 150.0]));
         yarn.drop_at(420.0, 950.0);
-        let thread = |yarn: &Yarn| yarn.draw().list.iter().filter(|op| op.color == WOOL && op.stroke.is_some()).count();
-        assert_eq!(thread(&yarn), 0);
+        // The page positions of its thread: at the ball and the highest and
+        // lowest after that
+        let thread = |yarn: &Yarn| {
+            let ops = yarn.draw().list;
+            let path = &ops.iter().find(|op| op.color == WOOL && op.stroke.is_some()).unwrap().path;
+            let ys: Vec<_> = path.points().iter().map(|p| f64::from(p.y)).collect();
+            (ys[0], ys.iter().copied().fold(f64::MAX, f64::min), ys.iter().copied().fold(f64::MIN, f64::max))
+        };
+        let mut bounced = false;
+        while !yarn.is_still() {
+            let (start, highest, lowest) = thread(&yarn);
+            let ball = yarn.center().1;
+            assert!((start - ball - yarn.r * CE).abs() < 2.1, "the thread comes out of the ball");
+            assert!(highest > ball && lowest < yarn.z * SE + yarn.r, "{highest} {lowest}");
+            // Thread that's left over lies on the floor while the ball is a little above it
+            bounced |= yarn.y > yarn.r && lowest > yarn.z * SE - yarn.r * 0.5;
+            yarn.step(1.0 / 75.0, false);
+        }
+        assert!(bounced);
         for push in [0.0, 900.0, -1500.0, 700.0] {
             yarn.push(push, -0.6 * push, 100.0);
             for _ in 0..400 {
                 yarn.step(1.0 / 75.0, false);
                 assert!((yarn.x - 400.0).hypot(yarn.z - 900.0) <= 150.01);
             }
-            assert!(yarn.is_still() && thread(&yarn) == 1);
+            assert!(yarn.is_still());
         }
         // Back on the page it rolls out of the circle again
         yarn.set_circle(None);

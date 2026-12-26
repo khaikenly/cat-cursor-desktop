@@ -54,14 +54,16 @@ use windows::{
         Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM},
         System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
         UI::{
+            Accessibility::{HWINEVENTHOOK, SetWinEventHook},
             Input::KeyboardAndMouse::{MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey},
             Shell::NIN_SELECT,
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW, HICON,
-                IMAGE_ICON, KillTimer, LR_DEFAULTSIZE, LoadImageW, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
-                RegisterWindowMessageW, SPI_GETCLIENTAREAANIMATION, SetTimer, SystemParametersInfoW, TranslateMessage,
-                WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_SETTINGCHANGE,
-                WM_TIMER, WNDCLASSW, WS_POPUP,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, FindWindowW,
+                GetMessageW, HICON, IMAGE_ICON, KillTimer, LR_DEFAULTSIZE, LoadImageW, MSG, PostMessageW,
+                PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SPI_GETCLIENTAREAANIMATION, SetTimer,
+                SystemParametersInfoW, TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP,
+                WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_SETTINGCHANGE, WM_TIMER,
+                WNDCLASSW, WS_POPUP,
             },
         },
     },
@@ -367,6 +369,15 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
     LRESULT(0)
 }
 
+/// "Show desktop" puts the desktop above the island, which then goes back up
+unsafe extern "system" fn on_front(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+    with_app(|app| {
+        if app.home.get() && app.shown.get() {
+            app.tell(Msg::Front);
+        }
+    });
+}
+
 /// The user turned Windows' animations off
 fn reduced_motion() -> bool {
     let mut animations = BOOL(1);
@@ -509,6 +520,9 @@ fn main() -> Result<()> {
         APP.with(|cell| cell.set(app).unwrap_or_else(|_| unreachable!("set only here")));
         connect_input(&render, &active);
         with_app(App::apply);
+        // Without it, the island comes back a moment later
+        let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+        SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_front), 0, 0, flags);
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {

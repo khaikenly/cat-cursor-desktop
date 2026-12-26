@@ -53,7 +53,7 @@ Things to try:
 
 ### The island
 
-Press the hotkey, or choose **Cat island** in the menu, and the cat runs to a small island in a corner of the desktop. There it lives on its own: it strolls, hunts and carries the yarn, sits, naps on its cushion and sometimes rolls about. What it does next is random, and the more it plays, the sooner it gets sleepy. Press the hotkey again to call it back to the mouse.
+Press the hotkey, or choose **Cat island** in the menu, and the cat runs to a small island in a corner of the desktop. There it lives on its own: it strolls, hunts and carries the yarn, sits, naps on its cushion, sharpens its claws on the scratching board and sometimes rolls about. What it does next is random, and the more it plays, the sooner it gets sleepy. Press the hotkey again to call it back to the mouse.
 
 The island lies on the desktop, so your other windows cover it. While one hides it completely, the cat rests and uses almost no processor time. The island grows with the cat's size and always has yarn, even when **Show yarn** is off.
 
