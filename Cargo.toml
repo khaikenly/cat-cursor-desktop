@@ -1,7 +1,7 @@
 [package]
 name = "cat-native"
 version = "0.7.0"
-description = "Cat Cursor for Windows, drawn in Rust without a web view"
+description = "Cat Cursor for Windows, drawn in Rust"
 edition = "2024"
 publish = false
 

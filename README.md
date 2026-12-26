@@ -2,7 +2,7 @@
 
 A little cat that follows your mouse around the Windows desktop. It walks and runs after the pointer, swats when you click, plays with a ball of yarn, holds the files you drag, and falls asleep when you leave the mouse alone.
 
-This is a native Rust version of the Electron app. It is a single `.exe` of about 1.6 MB that needs no installer, no browser engine and no extra runtime, and it uses only a few megabytes of memory.
+It is written in Rust: a single `.exe` of about 1.6 MB that needs no installer and no extra runtime, and it uses only a few megabytes of memory.
 
 ## Install
 
@@ -61,7 +61,7 @@ The cat never gets in the way of your clicks: they go to whatever is underneath.
 
 ### Settings
 
-Settings are saved in `%APPDATA%\cat-native\settings.json`. To go back to the defaults, quit the app and delete that file. On its first start, the app copies the hotkey and the pause setting from the Electron version if you used it.
+Settings are saved in `%APPDATA%\cat-native\settings.json`. To go back to the defaults, quit the app and delete that file.
 
 ### Privacy
 
@@ -133,7 +133,3 @@ cargo test --release -- --ignored --nocapture frame_cost
 - **The hotkey doesn't work.** If the menu says it's *taken by another app*, record a different one.
 - **Movement isn't smooth.** Check the Windows power plan. **Power saver** slows the processor down; try **Balanced**.
 - **It uses processor time.** The cat is redrawn at every screen refresh. Hide it when you don't need it, and it uses almost none.
-
-## Credits
-
-The cat, its animations and its sounds come from [Cat cursor](https://cat-cursor-xi.vercel.app). This project ports it to the desktop.

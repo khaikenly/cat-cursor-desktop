@@ -104,7 +104,7 @@ mod tests {
     #[test]
     fn leaves_out_the_taskbar() {
         let monitor = [0, 0, 2560, 1440];
-        // The size the Electron version's window really has: 2560 x 1380
+        // At the bottom
         let d = Display::new(monitor, [0, 0, 2560, 1380], 1.25);
         assert_eq!((d.width, d.height), (2560, 1380));
         // On the left, and one that hides itself

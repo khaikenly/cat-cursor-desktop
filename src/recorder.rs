@@ -307,7 +307,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn records_like_the_electron_version() {
+    fn tells_what_is_missing_from_a_hotkey() {
         let key = |k: &str| Some(k.to_string());
         let read = |modifiers: [u8; 4], key| read(modifiers.map(|m| m == 1), key);
         assert_eq!(read([0; 4], None), Pressed::Incomplete("Press a key combination".into()));

@@ -485,7 +485,7 @@ mod tests {
     #[ignore = "a measurement, and it shows on the screen"]
     fn frame_cost() {
         let folder = std::env::temp_dir().join(format!("cat-native-cost-{}", std::process::id()));
-        let store = Arc::new(Store::load(folder.join("settings.json"), &folder.join("none")));
+        let store = Arc::new(Store::load(folder.join("settings.json")));
         let (sound, _silent) = mpsc::channel();
         let (send, messages) = mpsc::channel();
         send.send(Msg::Visible(true)).unwrap();

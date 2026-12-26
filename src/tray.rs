@@ -268,7 +268,7 @@ mod tests {
     }
 
     #[test]
-    fn has_the_items_of_the_electron_version_the_new_cats_and_the_island() {
+    fn has_all_its_items() {
         let settings = Settings { hotkey: Some("Ctrl+Super+C".into()), size: 3.0, ..Default::default() };
         let mut view = View {
             settings: &settings,

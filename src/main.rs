@@ -1,4 +1,4 @@
-//! Cat cursor for Windows, without a web view: a cat follows the mouse
+//! Cat cursor for Windows: a cat follows the mouse
 //! everywhere, plays with yarn, holds dragged files and naps.
 #![cfg_attr(not(any(test, debug_assertions)), windows_subsystem = "windows")]
 
@@ -448,9 +448,7 @@ fn main() -> Result<()> {
         return unsafe { PostMessageW(Some(FindWindowW(CLASS, None)?), SHOW, WPARAM(0), LPARAM(0)) };
     }
 
-    let data = data_folder();
-    let electron_settings = data.join("Cat Cursor").join("settings.json");
-    let store = Arc::new(Store::load(data.join("cat-native").join("settings.json"), &electron_settings));
+    let store = Arc::new(Store::load(data_folder().join("cat-native").join("settings.json")));
     let settings = store.get();
     let sound = sound::start(settings.sound, settings.cat);
     let active = Arc::new(AtomicBool::new(false));

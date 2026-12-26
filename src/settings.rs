@@ -96,22 +96,10 @@ pub struct Store {
 }
 
 impl Store {
-    /// Reads `file`, or `electron_file` (the Electron version's settings,
-    /// which has some of ours) the first time. Missing or broken settings mean
-    /// defaults.
-    pub fn load(file: PathBuf, electron_file: &Path) -> Self {
-        let read = |file: &Path| fs::read_to_string(file).ok();
-        let settings = if file.exists() {
-            read(&file).and_then(|text| serde_json::from_str::<Settings>(&text).ok()).unwrap_or_default()
-        } else {
-            let old =
-                read(electron_file).and_then(|text| serde_json::from_str::<Value>(&text).ok()).unwrap_or_default();
-            Settings {
-                hotkey: old["hotkey"].as_str().map(String::from),
-                pause_in_games: old["pauseInGames"].as_bool().unwrap_or(true),
-                ..Default::default()
-            }
-        };
+    /// Missing or broken settings mean defaults
+    pub fn load(file: PathBuf) -> Self {
+        let text = fs::read_to_string(&file).ok();
+        let settings = text.and_then(|text| serde_json::from_str::<Settings>(&text).ok()).unwrap_or_default();
         Self { file, settings: Mutex::new(settings.cleaned()) }
     }
 
@@ -155,15 +143,13 @@ mod tests {
     }
 
     #[test]
-    fn imports_the_electron_settings_once_then_uses_its_own_file() {
-        let d = dir("import");
-        let (own, old) = (d.join("new/settings.json"), d.join("old.json"));
-        fs::write(&old, r#"{ "hotkey": "F2", "pauseInGames": false, "extra": 1 }"#).unwrap();
-        let store = Store::load(own.clone(), &old);
-        assert_eq!(store.get(), Settings { hotkey: Some("F2".into()), pause_in_games: false, ..Default::default() });
-        store.change(|s| (s.hotkey, s.cat, s.size) = (None, Fur::Orange, 1.5));
-        let again = Store::load(own, &old).get();
-        assert_eq!((again.hotkey, again.cat, again.size), (None, Fur::Orange, 1.5));
+    fn starts_with_the_defaults_and_remembers_changes() {
+        let d = dir("first");
+        let f = d.join("new/settings.json");
+        let store = Store::load(f.clone());
+        assert_eq!(store.get(), Settings::default());
+        store.change(|s| (s.hotkey, s.pause_in_games, s.cat, s.size) = (Some("F2".into()), false, Fur::Orange, 1.5));
+        assert_eq!(Store::load(f).get(), store.get());
         fs::remove_dir_all(d).unwrap();
     }
 
@@ -172,14 +158,14 @@ mod tests {
         let d = dir("repair");
         let f = d.join("s.json");
         fs::write(&f, r#"{"hotkey":"","size":99,"volume":-3,"cat":"orange","islandSize":0,"later":[1]}"#).unwrap();
-        let store = Store::load(f.clone(), &f);
+        let store = Store::load(f.clone());
         let s = store.get();
         assert_eq!((s.hotkey, s.size, s.volume, s.cat, s.island_size), (None, 1.0, 0.0, Fur::Orange, 1.0));
         store.change(|s| s.sound = false);
         assert!(fs::read_to_string(&f).unwrap().contains("later"));
         for text in ["not json", "[]", r#"{"size":"big"}"#] {
             fs::write(&f, text).unwrap();
-            assert_eq!(Store::load(f.clone(), &f).get(), Settings::default(), "{text}");
+            assert_eq!(Store::load(f.clone()).get(), Settings::default(), "{text}");
         }
         fs::remove_dir_all(d).unwrap();
     }

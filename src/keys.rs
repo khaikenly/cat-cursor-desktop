@@ -1,5 +1,4 @@
-//! Hotkeys as text ("Ctrl+Alt+C"), written like the Electron version does so
-//! its settings keep working.
+//! Hotkeys as text ("Ctrl+Alt+C"), as they're kept in the settings.
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN};
 
@@ -121,7 +120,7 @@ mod tests {
     }
 
     #[test]
-    fn names_keys_like_the_electron_version() {
+    fn names_the_keys() {
         let names = [0x02, 0x0B, 0x10, 0x2E, 0x3B, 0x57, 0x58, 0x64, 0x76, 0x52, 0x4F, 0x35, 0xE035].map(name);
         let names = names.map(|n| n.unwrap());
         assert_eq!(names, ["1", "0", "Q", "C", "F1", "F11", "F12", "F13", "F24", "num0", "num1", "/", "numdiv"]);

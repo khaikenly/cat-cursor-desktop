@@ -8,7 +8,7 @@ use windows::{
 };
 
 const KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
-/// Not the Electron version's name, so both can be installed
+/// Another name would leave the old entry behind
 const NAME: PCWSTR = w!("Cat Cursor Native");
 
 fn command() -> Option<HSTRING> {
