@@ -139,3 +139,8 @@ cargo test --release -- --ignored --nocapture frame_cost
 - **The hotkey doesn't work.** If the menu says it's *taken by another app*, record a different one.
 - **Movement isn't smooth.** Check the Windows power plan. **Power saver** slows the processor down; try **Balanced**.
 - **It uses processor time.** The cat is redrawn at every screen refresh. Hide it when you don't need it, and it uses almost none.
+
+## Authors
+
+- **Cat Cursor for Windows:** [khaikenly](https://github.com/khaikenly)
+- **The original cat, its animations and its sounds:** [Cat cursor](https://cat-cursor-xi.vercel.app) by [@bitan_builds](https://x.com/bitan_builds)
