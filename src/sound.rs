@@ -176,6 +176,11 @@ impl Director {
                 let shot = self.shot(Name::Rub, 0.3);
                 shots.push(Shot { rate: 1.7 * shot.rate, ..shot });
             }
+            // One dry bit in the bowl or between the teeth
+            Event::Crunch => {
+                let shot = self.shot(Name::Pat, 0.3);
+                shots.push(Shot { rate: 1.65 * shot.rate, ..shot });
+            }
             Event::Changed { from, to } => {
                 self.state = to;
                 let falls = to == State::Doing(Clip::SpinFall);

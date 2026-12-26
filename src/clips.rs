@@ -944,6 +944,25 @@ pub fn stretch(t: f64, height: f64) -> Pose {
     })
 }
 
+/// Head down in a bowl, chewing; `clock` is in seconds
+pub fn eat(clock: f64) -> Pose {
+    const CHEWS: f64 = 2.6;
+    let chew = 0.5 - 0.5 * cos(CHEWS * clock);
+    // Now and then it reaches for the next mouthful
+    let dip = bump(fract(clock / 1.9), 0.5, 0.22);
+    REST.with(|p| {
+        (p.pelvis.x, p.pelvis.y, p.pelvis.z) = (0.0, 30.0, -14.0);
+        (p.chest.x, p.chest.y, p.chest.z) = (0.0, 20.5 - dip, 19.0);
+        (p.head.x, p.head.y, p.head.z) = (0.7 * sin(clock * 0.8), 28.0 + 1.5 * chew - 2.5 * dip, 46.0);
+        (p.head.yaw, p.head.roll) = (3.0 * DEG * sin(clock * 0.55), 3.0 * DEG * sin(clock * 0.8));
+        p.head.pitch = (34.0 - 4.0 * chew + 6.0 * dip) * DEG;
+        p.ears = [Ear { pitch: (8.0 + 5.0 * chew) * DEG, splay: 7.0 * DEG }; 2];
+        (p.tail.lift, p.tail.curl_up) = (62.0 * DEG, 46.0 * DEG);
+        (p.tail.side, p.tail.curl_side) = (13.0 * DEG * sin(clock / 2.6), 32.0 * DEG * sin(clock / 2.6 - 0.14));
+        p.eyes.open = 0.5;
+    })
+}
+
 pub const MEOW_SECONDS: f64 = 1.1;
 /// The mouth is open from here
 pub const MEOW_UP: f64 = 0.17;

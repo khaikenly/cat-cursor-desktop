@@ -19,6 +19,7 @@ use windows::Win32::{
 use crate::{
     badge::Badge,
     coat::Fur,
+    daylight::Daylight,
     desktop,
     display::{self, Display},
     draw::Place,
@@ -50,6 +51,9 @@ pub enum Msg {
     /// Monitors or their scaling changed
     Displays,
     Visible(bool),
+    /// Fills the bowl on the island
+    Feed,
+    Daylight(Daylight),
     /// Another window became the active one, maybe the desktop
     Front,
     /// The cat lives on the island in this corner and of this size, or follows
@@ -178,6 +182,7 @@ struct Renderer {
     look_soon_until: f64,
     /// An app hides the island, so there's nothing to draw
     covered: bool,
+    daylight: Daylight,
     store: Arc<Store>,
     saved_volume: f64,
     sound: Sender<sound::Msg>,
@@ -210,6 +215,7 @@ pub fn run(messages: &Receiver<Msg>, store: Arc<Store>, sound: Sender<sound::Msg
         look_at: 0.0,
         look_soon_until: 0.0,
         covered: false,
+        daylight: settings.daylight,
         store,
         saved_volume: settings.volume,
         sound,
@@ -305,7 +311,13 @@ impl Renderer {
             }
             Msg::Visible(on) => self.set_visible(on),
             Msg::Front => self.look_soon(),
+            Msg::Feed => self.stage.feed(),
+            Msg::Daylight(daylight) => {
+                self.daylight = daylight;
+                self.stage.set_light(daylight.now());
+            }
             Msg::Home(Some((corner, size))) => {
+                self.stage.set_light(self.daylight.now());
                 self.stage.go_home(corner, size, pilot::seed(), seconds(Instant::now()));
             }
             Msg::Home(None) => {
@@ -425,6 +437,7 @@ impl Renderer {
         }
         if now >= self.look_at {
             self.look_at = now + self.look_wait();
+            self.stage.set_light(self.daylight.now());
             self.look_around();
         }
         let due = self.raise_at.len();

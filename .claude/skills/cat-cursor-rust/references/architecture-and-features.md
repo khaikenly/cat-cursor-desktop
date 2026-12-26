@@ -16,7 +16,7 @@
 | Coats | Black, orange striped, brown tabby, grey tabby, calico | `src/coat.rs`, `src/patches.rs` |
 | Yarn | Rolls, bounces and drags its thread; the cat pushes and carries it | `src/yarn.rs` |
 | Files | The cat holds a file dragged on the desktop or in File Explorer | `src/probe.rs`, `src/stage.rs` |
-| Island | A place in a corner of the desktop where the cat lives by itself | `src/island.rs`, `src/pilot.rs`, `src/desktop.rs` |
+| Island | A place in a corner of the desktop where the cat lives by itself, with day and night | `src/island.rs`, `src/daylight.rs`, `src/pilot.rs`, `src/desktop.rs` |
 | Sound | Meows, purring, sleeping, pats and rolling, each cat with its own pitch | `src/sound.rs` |
 | Volume keys | The cat meows and a toy volume pill shows | `src/volume.rs` |
 | Games | The cat hides while a game or a full-screen app is in front | `src/games.rs` |
@@ -88,9 +88,28 @@ to **all** defaults. Tell people who might go back.
    simulated hours for each of six combinations of corner, cat size and island size.
 
 The acts now are strolling, hunting the yarn, carrying it, sitting, sleeping on the
-cushion, tricks, and scratching the board, mostly right after a nap. An act never comes
+cushion, tricks, eating, and scratching the board, mostly right after a nap. An act never comes
 three times in a row, and the cat gets sleepier the more it plays. A paw that hits the
 board sends `Event::Scratch` instead of `Event::Hit`: bits of card fly instead of rings.
+
+**Feeding.** `Msg::Feed` calls `Stage::feed`: kibbles fall into the bowl and
+`Pilot::call` drops whatever the cat was doing, even a nap. `Stage` counts the bites;
+`Island::food` is only how full the bowl looks, in 8 steps, so the island is painted
+again just when that changes. `clips::eat` is laid over the standing pose, like the meow,
+so the recorded clips stay as they are. Without food the cat sits down and meows. The
+cat eats from `Island::at_bowl`, beside the bowl: its feet stay on the grass and only
+the head is over the food. Elsewhere the pilot goes round the bowl (`walks_off_bowl`,
+`beside_yarn`, `round_bowl`), and a test keeps the feet out of it 97% of the time. The
+yarn rolls away from the bowl (`Yarn::leave_bowl`). A new island has a full bowl.
+
+**Day and night.** `Daylight::now` turns the local time into a `Light`: `dusk` and
+`dark`, both from 0 to 1. It's part of `Island`, so the island is painted again only
+while it changes, about once a minute from 5 to 7 and from 17 to 19. `Stage::set_light`
+sets the goal and `Stage` fades to it. `shine` in `island.rs` recolours the finished
+drawing, and leaves what's near the lantern bright. Give a new thing on the island its
+daytime colours and draw it before `shine`. The cat and the yarn keep their colours, so
+that a black cat stays easy to see. `Pilot::choose` weighs naps and play by the light.
+Nothing on the island may flicker or twinkle: that would paint it every frame.
 
 ## Add a setting
 

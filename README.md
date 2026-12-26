@@ -37,7 +37,9 @@ Click the icon to show or hide the cat. Right-click it for the menu:
 | Show yarn | Shows a ball of yarn that the cat can push and carry |
 | Bigger / Smaller / Reset size | Sizes from 40% to 300% |
 | Cat island | Sends the cat to its island, or back to the mouse |
+| Feed the cat | Fills the bowl on the island and calls the cat to it |
 | Island corner and size | Chooses the corner of the screen for the island and makes it bigger or smaller |
+| Day and night | Makes day and night on the island follow the clock, or keeps it always day or always night |
 | Show cat | Shows or hides the cat |
 | Pause in games and full-screen apps | Hides the cat while one is in front |
 | Set island hotkey… | Records a key combination that sends the cat to its island and back |
@@ -53,7 +55,11 @@ Things to try:
 
 ### The island
 
-Press the hotkey, or choose **Cat island** in the menu, and the cat runs to a small island in a corner of the desktop. There it lives on its own: it strolls, hunts and carries the yarn, sits, naps on its cushion, sharpens its claws on the scratching board and sometimes rolls about. What it does next is random, and the more it plays, the sooner it gets sleepy. Press the hotkey again to call it back to the mouse.
+Press the hotkey, or choose **Cat island** in the menu, and the cat runs to a small island in a corner of the desktop. There it lives on its own: it strolls, hunts and carries the yarn, sits, naps on its cushion, sharpens its claws on the scratching board, eats from its bowl and sometimes rolls about. What it does next is random, and the more it plays, the sooner it gets sleepy. Press the hotkey again to call it back to the mouse.
+
+A full bowl lasts for about four meals. When it's empty, the cat sits down in front of it and meows. Choose **Feed the cat** in the menu to fill it.
+
+The island has day and night. By your computer's clock, the sun rises from 5 to 7 and sets from 17 to 19, and at night a lantern lights up in the tree. The cat plays most around sunrise and sunset, and sleeps more at night. Choose **Day and night** in the menu if you want it to stay the same.
 
 The island lies on the desktop, so your other windows cover it. While one hides it completely, the cat rests and uses almost no processor time. The island grows with the cat's size and always has yarn, even when **Show yarn** is off.
 
@@ -122,7 +128,7 @@ cargo test --release -- --ignored --nocapture frame_cost
 | `main.rs`, `tray.rs`, `recorder.rs`, `settings.rs` | The app: icon, menu, hotkey window and settings |
 | `mouse.rs`, `probe.rs`, `games.rs` | What happens in Windows: mouse, files, menus and full-screen apps |
 | `stage.rs`, `cat.rs`, `yarn.rs`, `clips.rs` | How the cat and the yarn behave and move |
-| `island.rs`, `pilot.rs` | The island, and what the cat decides to do there |
+| `island.rs`, `daylight.rs`, `pilot.rs` | The island, its day and night, and what the cat decides to do there |
 | `rig.rs`, `shape.rs`, `coat.rs`, `patches.rs`, `face.rs`, `effects.rs` | What the cat looks like |
 | `render.rs`, `painter.rs`, `draw.rs`, `window.rs`, `desktop.rs` | Drawing each frame on the screen |
 | `sound.rs` | Sounds |

@@ -9,7 +9,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::{coat::Fur, island::Corner};
+use crate::{coat::Fur, daylight::Daylight, island::Corner};
 
 /// The sizes the tray menu steps through
 pub const SIZES: [f64; 13] = [0.4, 0.5, 0.6, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
@@ -36,6 +36,8 @@ pub struct Settings {
     /// 1 is made for the cat's size
     #[serde(rename = "islandSize")]
     pub island_size: f64,
+    /// Day and night on the island
+    pub daylight: Daylight,
     /// Keys this version doesn't know, kept when saving
     #[serde(flatten)]
     pub other: Map<String, Value>,
@@ -53,6 +55,7 @@ impl Default for Settings {
             volume: 50.0,
             island: Corner::default(),
             island_size: 1.0,
+            daylight: Daylight::default(),
             other: Map::new(),
         }
     }
@@ -149,6 +152,7 @@ mod tests {
         let store = Store::load(f.clone());
         assert_eq!(store.get(), Settings::default());
         store.change(|s| (s.hotkey, s.pause_in_games, s.cat, s.size) = (Some("F2".into()), false, Fur::Orange, 1.5));
+        store.change(|s| s.daylight = Daylight::Night);
         assert_eq!(Store::load(f).get(), store.get());
         fs::remove_dir_all(d).unwrap();
     }

@@ -78,6 +78,8 @@ pub struct Yarn {
     zs: Range,
     /// Where it can go instead, on the island: middle and radius
     circle: Option<[f64; 3]>,
+    /// Something round on the floor it rolls away from: middle and radius
+    bowl: Option<[f64; 3]>,
 }
 
 impl Yarn {
@@ -103,6 +105,7 @@ impl Yarn {
             xs: Range::default(),
             zs: Range::default(),
             circle: None,
+            bowl: None,
         };
         yarn.set_bounds(width, top, bottom, scale);
         yarn
@@ -120,6 +123,36 @@ impl Yarn {
     /// Keeps it on the island, or lets it back on the page
     pub fn set_circle(&mut self, circle: Option<[f64; 3]>) {
         self.circle = circle;
+    }
+
+    pub fn set_bowl(&mut self, bowl: Option<[f64; 3]>) {
+        self.bowl = bowl;
+    }
+
+    /// Bounces off the bowl, or rolls down from it
+    fn leave_bowl(&mut self) {
+        let Some([x, z, r]) = self.bowl.filter(|_| self.y < self.r * 0.5) else { return };
+        let (dx, dz) = (self.x - x, self.z - z);
+        let (away, reach) = (dx.hypot(dz), r + self.r * 0.75);
+        if away >= reach {
+            return;
+        }
+        let mut out = if away > 0.1 { (dx / away, dz / away) } else { (-1.0, 0.0) };
+        if let Some([cx, cz, cr]) = self.circle
+            && (x + out.0 * reach - cx).hypot(z + out.1 * reach - cz) > cr
+        {
+            // There's no room on that side
+            let (dx, dz) = (cx - x, cz - z);
+            let l = dx.hypot(dz).max(0.1);
+            out = (dx / l, dz / l);
+        }
+        const SLOWEST: f64 = 95.0;
+        let speed = self.vx * out.0 + self.vz * out.1;
+        if speed < SLOWEST {
+            let by = SLOWEST.max(-speed * 0.6) - speed;
+            self.vx += out.0 * by;
+            self.vz += out.1 * by;
+        }
     }
 
     /// Lets it fall to this place on the floor
@@ -195,6 +228,9 @@ impl Yarn {
     }
 
     pub fn step(&mut self, dt: f64, carried: bool) {
+        if !carried {
+            self.leave_bowl();
+        }
         // Back inside after being carried out
         let k = 1.0 - (-dt / 0.09).exp();
         if let Some([x, z, r]) = self.circle.filter(|_| !carried) {

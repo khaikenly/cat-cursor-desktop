@@ -7,6 +7,7 @@ mod badge;
 mod cat;
 mod clips;
 mod coat;
+mod daylight;
 mod desktop;
 mod display;
 mod draw;
@@ -279,10 +280,21 @@ impl App {
                 // Otherwise nothing would seem to happen
                 self.set_visible(true);
             }
+            Command::Feed => {
+                if !self.home.get() {
+                    self.set_home(true);
+                }
+                self.set_visible(true);
+                self.tell(Msg::Feed);
+            }
             Command::IslandCorner(corner) => self.change_island(|s| s.island = corner),
             Command::IslandBigger | Command::IslandSmaller => self.change_island(|s| {
                 s.island_size = s.next_island_size(command == Command::IslandBigger).unwrap_or(s.island_size);
             }),
+            Command::Daylight(daylight) => {
+                self.store.change(|s| s.daylight = daylight);
+                self.tell(Msg::Daylight(daylight));
+            }
             Command::ResetIslandSize => self.change_island(|s| s.island_size = 1.0),
             Command::Show => self.toggle(),
             Command::PauseInGames => {

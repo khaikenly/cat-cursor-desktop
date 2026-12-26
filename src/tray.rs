@@ -19,7 +19,7 @@ use windows::{
     core::{HSTRING, PCWSTR, Result},
 };
 
-use crate::{coat::Fur, island::Corner, keys, settings::Settings};
+use crate::{coat::Fur, daylight::Daylight, island::Corner, keys, settings::Settings};
 
 /// The message that says what the mouse did to the icon
 pub const CLICKED: u32 = WM_APP + 1;
@@ -33,10 +33,12 @@ pub enum Command {
     Smaller,
     ResetSize,
     Island,
+    Feed,
     IslandCorner(Corner),
     IslandBigger,
     IslandSmaller,
     ResetIslandSize,
+    Daylight(Daylight),
     Show,
     PauseInGames,
     Hotkey,
@@ -110,6 +112,16 @@ fn items(view: &View) -> Vec<Item> {
             plain("Reset size", settings.island_size != 1.0, Command::ResetIslandSize),
         ],
     };
+    let light =
+        |label, light| entry(label, true, Mark::Radio(settings.daylight == light), Some(Command::Daylight(light)));
+    let daylight = Item::Group {
+        label: "Day and night",
+        items: vec![
+            light("Auto (by the clock)", Daylight::Auto),
+            light("Always day", Daylight::Day),
+            light("Always night", Daylight::Night),
+        ],
+    };
     let change = match &hotkey {
         None => "Set island hotkey…".into(),
         Some(hotkey) if view.hotkey_active || view.recording => format!("Change hotkey ({hotkey})…"),
@@ -131,7 +143,9 @@ fn items(view: &View) -> Vec<Item> {
         plain("Reset size", settings.size != 1.0, Command::ResetSize),
         Item::Separator,
         check(&island, view.home, Command::Island),
+        plain("Feed the cat", true, Command::Feed),
         island_settings,
+        daylight,
         Item::Separator,
         check("Show cat", view.visible, Command::Show),
     ];
@@ -294,7 +308,9 @@ mod tests {
             on("−  Smaller"),
             on("Reset size"),
             on("Cat island\tCtrl+Win+C"),
+            on("Feed the cat"),
             on("Island corner and size"),
+            on("Day and night"),
             on("Show cat"),
             on("Pause in games and full-screen apps"),
             on("Change hotkey (Ctrl+Win+C)…"),
@@ -304,7 +320,7 @@ mod tests {
         assert_eq!(labels(&view), expected);
         view.hotkey_active = false;
         view.paused_for = Some("vlc");
-        assert_eq!(labels(&view)[14], off("Paused while vlc is in front"));
+        assert_eq!(labels(&view)[16], off("Paused while vlc is in front"));
         assert!(labels(&view).contains(&on("Change hotkey (Ctrl+Win+C, taken by another app)…")));
         view.recording = true;
         assert!(labels(&view).contains(&on("Change hotkey (Ctrl+Win+C)…")));
@@ -334,6 +350,7 @@ mod tests {
         };
         assert!(checked(Command::Island) && checked(Command::IslandCorner(Corner::TopRight)));
         assert!(!checked(Command::IslandCorner(Corner::BottomRight)));
+        assert!(checked(Command::Daylight(Daylight::Auto)) && !checked(Command::Daylight(Daylight::Night)));
         assert_ne!(at(Command::IslandBigger), at(Command::Bigger));
         assert_eq!(commands.last(), Some(&Some(Command::Quit)));
         unsafe { DestroyMenu(menu) }.unwrap();

@@ -8,8 +8,9 @@ use std::{
 };
 
 use crate::{
-    cat::{Side, State},
+    cat::{REACH, Side, State},
     clips::Clip,
+    daylight::Light,
     island::Island,
     math::{mix, smooth},
     rig::{CE, SE},
@@ -32,6 +33,10 @@ pub enum Do {
     Meow(f64),
     /// While on, it sits without falling asleep
     KeepAwake(bool),
+    /// Puts its head into the bowl, or takes it out
+    Eat(bool),
+    /// Takes some food out of the bowl
+    Bite,
 }
 
 /// What the pilot looks at before it decides
@@ -40,9 +45,13 @@ pub struct Seen<'a> {
     pub state: State,
     /// Page pixels per cat unit
     pub cat: f64,
+    /// The cat's middle on the floor
+    pub body: P,
     pub yarn: P,
     pub yarn_radius: f64,
     pub yarn_speed: f64,
+    /// How many bites are in the bowl
+    pub food: u32,
 }
 
 /// Something to do that takes a while
@@ -55,9 +64,10 @@ enum Act {
     Sleep,
     Trick,
     Scratch,
+    Eat,
 }
 
-const ACTS: [(Act, f64); 7] = [
+const ACTS: [(Act, f64); 8] = [
     (Act::Stroll, 23.0),
     (Act::Hunt, 28.0),
     (Act::Carry, 10.0),
@@ -65,7 +75,11 @@ const ACTS: [(Act, f64); 7] = [
     (Act::Sleep, 12.0),
     (Act::Trick, 7.0),
     (Act::Scratch, 6.0),
+    (Act::Eat, 7.0),
 ];
+
+/// How far its feet stay from the bowl where it can, in cat units
+const CLEAR: f64 = 6.0;
 
 /// Speeds are in cat units per second
 #[derive(Debug, Clone, Copy)]
@@ -124,6 +138,12 @@ pub struct Pilot {
     last: [Option<Act>; 2],
     /// From 0 to 1; makes naps more likely
     tired: f64,
+    /// From 0 to 1; makes meals more likely
+    hungry: f64,
+    /// The user has just filled the bowl
+    called: bool,
+    /// Cats are up at dusk and dawn, and sleep more at night
+    light: Light,
 }
 
 impl Pilot {
@@ -141,6 +161,9 @@ impl Pilot {
             arrived: false,
             last: [None; 2],
             tired: 0.3,
+            hungry: 0.5,
+            called: false,
+            light: Light::DAY,
         }
     }
 
@@ -150,6 +173,11 @@ impl Pilot {
 
     pub fn has_arrived(&self) -> bool {
         self.arrived
+    }
+
+    /// Comes to eat as soon as it's on the island
+    pub fn call(&mut self) {
+        self.called = true;
     }
 
     /// Forgets what it was doing; nothing is held any more
@@ -172,7 +200,13 @@ impl Pilot {
     /// Plays on for one frame
     pub fn update(&mut self, dt: f64, seen: &Seen) -> Vec<Do> {
         let mut out = Vec::new();
+        self.light = seen.island.light;
         self.tired = (self.tired + dt / 150.0).min(1.0);
+        self.hungry = (self.hungry + dt / 300.0).min(1.0);
+        if self.called && self.arrived {
+            self.called = false;
+            self.stop_for_food(seen);
+        }
         let goal = if self.holding { seen.yarn_radius * CE } else { 0.0 };
         // As fast as the cat lowers its paws to the yarn
         let lift = self.lift + (goal - self.lift) * (1.0 - (-dt / 0.06).exp());
@@ -181,7 +215,7 @@ impl Pilot {
 
         if self.steps.is_empty() {
             self.arrived = true;
-            let act = self.choose();
+            let act = if std::mem::take(&mut self.called) { Act::Eat } else { self.choose() };
             self.plan(act, seen);
         }
         // Steps that take no time are done at once
@@ -206,14 +240,34 @@ impl Pilot {
         out
     }
 
+    /// Leaves what it was doing and goes to the bowl
+    fn stop_for_food(&mut self, seen: &Seen) {
+        self.steps.clear();
+        self.t = 0.0;
+        if self.holding {
+            self.steps.extend([Step::Now(Do::DropYarn), Step::Wait(0.25)]);
+        }
+        self.steps.push_back(Step::Now(Do::Eat(false)));
+        if lies(seen.state) {
+            self.steps.push_back(Step::Rouse);
+        }
+        self.steps.push_back(Step::Now(Do::KeepAwake(true)));
+        self.last = [Some(Act::Eat), self.last[0]];
+        self.plan(Act::Eat, seen);
+    }
+
     fn choose(&mut self) -> Act {
+        let Light { dusk, dark } = self.light;
         let weigh = |act: Act, weight: f64| {
-            let again = self.last == [Some(act); 2] || (act == Act::Sleep && self.last[0] == Some(act));
+            let again =
+                self.last == [Some(act); 2] || (matches!(act, Act::Sleep | Act::Eat) && self.last[0] == Some(act));
             match act {
                 _ if again => 0.0,
-                Act::Sleep => weight * (0.2 + 2.0 * self.tired),
+                Act::Sleep => weight * (0.2 + 2.0 * self.tired) * (1.0 + 0.9 * dark) * (1.0 - 0.6 * dusk),
+                Act::Eat => weight * 2.0 * self.hungry,
                 // What cats like best after a nap
                 Act::Scratch if self.last[0] == Some(Act::Sleep) => weight * 12.0,
+                Act::Stroll | Act::Hunt | Act::Carry => weight * (1.0 + 0.8 * dusk) * (1.0 - 0.25 * dark),
                 _ => weight,
             }
         };
@@ -288,7 +342,7 @@ impl Pilot {
                     Step::Go { to: seen.island.bed(), speed: self.dice.within(50.0, 75.0), bend: 0.0 },
                     Step::Now(Do::KeepAwake(false)),
                     // It takes about 5 seconds to lie down and fall asleep
-                    Step::Wait(5.0 + self.dice.within(20.0, 60.0)),
+                    Step::Wait(5.0 + self.dice.within(20.0, 60.0) * (1.0 + 0.3 * self.light.dark)),
                     Step::Rouse,
                     Step::Now(Do::KeepAwake(true)),
                     Step::Wait(0.4),
@@ -309,6 +363,7 @@ impl Pilot {
                 };
                 self.steps.extend(steps);
             }
+            Act::Eat => self.plan_meal(seen),
             Act::Scratch => {
                 let speed = self.dice.within(60.0, 95.0);
                 self.steps.extend([
@@ -330,13 +385,48 @@ impl Pilot {
         }
     }
 
+    fn plan_meal(&mut self, seen: &Seen) {
+        let (to, before) = (seen.island.at_bowl(), seen.island.before_bowl());
+        let speed = self.dice.within(70.0, 110.0);
+        self.steps.push_back(Step::Go { to: before, speed, bend: 0.0 });
+        if seen.food == 0 {
+            // Sits down in front of the empty bowl and asks for more
+            self.hungry = 0.4;
+            self.steps.extend([
+                Step::Go { to, speed: 45.0, bend: 0.0 },
+                Step::Wait(self.dice.within(1.4, 2.2)),
+                Step::Now(Do::Meow(self.dice.within(0.2, 0.5))),
+                Step::Wait(self.dice.within(2.0, 4.0)),
+            ]);
+            return;
+        }
+        self.hungry = 0.0;
+        self.steps.extend([
+            Step::Go { to, speed: 60.0, bend: 0.0 },
+            Step::Wait(0.15),
+            Step::Now(Do::Eat(true)),
+            Step::Wait(0.45),
+        ]);
+        for _ in 0..self.dice.count(9, 14).min(seen.food) {
+            let pause = self.dice.within(0.36, 0.62);
+            self.steps.extend([Step::Now(Do::Bite), Step::Wait(pause)]);
+        }
+        self.steps.extend([Step::Now(Do::Eat(false)), Step::Wait(self.dice.within(0.6, 1.4))]);
+    }
+
     /// `spread` is the part of the island to choose from
     fn go_somewhere(&mut self, seen: &Seen, speed: f64, spread: f64) {
         let island = seen.island;
-        let (s, c) = self.dice.within(0.0, std::f64::consts::TAU).sin_cos();
-        // The root spreads the places evenly over the floor
-        let r = spread * island.r * self.dice.within(0.0, 1.0).sqrt();
-        let to = island.for_paws((island.x + r * c, island.z + r * s));
+        let mut to = (island.x, island.z);
+        for _ in 0..12 {
+            let (s, c) = self.dice.within(0.0, std::f64::consts::TAU).sin_cos();
+            // The root spreads the places evenly over the floor
+            let r = spread * island.r * self.dice.within(0.0, 1.0).sqrt();
+            to = island.for_paws((island.x + r * c, island.z + r * s));
+            if island.rests_off_bowl(to) >= CLEAR {
+                break;
+            }
+        }
         self.steps.push_back(Step::Go { to, speed, bend: spread * self.dice.within(-0.3, 0.3) });
     }
 
@@ -346,8 +436,21 @@ impl Pilot {
         match step {
             Step::Go { to, speed, bend } => {
                 let aside = (from.1 - to.1, to.0 - from.0);
-                let middle = ((from.0 + to.0) / 2.0 + aside.0 * bend, (from.1 + to.1) / 2.0 + aside.1 * bend);
-                let by = seen.island.for_paws(middle);
+                let by = |bend: f64| {
+                    let middle = ((from.0 + to.0) / 2.0 + aside.0 * bend, (from.1 + to.1) / 2.0 + aside.1 * bend);
+                    seen.island.for_paws(middle)
+                };
+                // Round the bowl if it's in the way
+                let good = |by: P, more: f64| walks_off_bowl(seen, [from, by, to]).min(CLEAR) - 3.0 * more.abs();
+                let mut best = (good(by(bend), 0.0), by(bend));
+                for more in [0.2, -0.2, 0.4, -0.4, 0.7, -0.7, 1.0, -1.0, 1.4, -1.4] {
+                    let by = by(bend + more);
+                    let good = good(by, more);
+                    if good > best.0 {
+                        best = (good, by);
+                    }
+                }
+                let by = best.1;
                 let length = (far(from, by) + far(by, to) + far(from, to)) / 2.0;
                 // Starts and ends slowly, so its top speed is a little higher
                 self.path = Path { from, by, to, seconds: (length / (speed * seen.cat) * 1.25).max(0.2) };
@@ -368,8 +471,7 @@ impl Pilot {
             Step::Go { .. } | Step::Arrive { .. } => {
                 let Path { from, by, to, seconds } = self.path;
                 let k = smooth(self.t, 0.0, seconds);
-                let on_curve = |a: f64, b: f64, c: f64| mix(mix(a, b, k), mix(b, c, k), k);
-                self.at = (on_curve(from.0, by.0, to.0), on_curve(from.1, by.1, to.1));
+                self.at = on_curve([from, by, to], k);
                 self.t >= seconds
             }
             Step::Approach { gap, speed } => {
@@ -378,12 +480,13 @@ impl Pilot {
                 let away = dx.hypot(dz);
                 let gap = if gap == 0.0 { 0.0 } else { gap + seen.yarn_radius };
                 let k = if away < 1.0 { 0.0 } else { (gap / away).min(1.0) };
-                let goal = seen.island.for_paws((seen.yarn.0 + dx * k, seen.yarn.1 + dz * k));
-                let (dx, dz) = (goal.0 - self.at.0, goal.1 - self.at.1);
-                let left = dx.hypot(dz);
+                let goal = beside_yarn(seen, (dx * k, dz * k));
+                let left = (goal.0 - self.at.0).hypot(goal.1 - self.at.1);
                 if left > 1e-6 {
+                    let next = round_bowl(seen, self.at, goal);
+                    let (dx, dz) = (next.0 - self.at.0, next.1 - self.at.1);
                     let by = (speed * seen.cat).min(left * 7.0 + 12.0) * smooth(self.t, -0.05, 0.25) * dt;
-                    let k = (by / left).min(1.0);
+                    let k = (by / dx.hypot(dz).max(1e-6)).min(1.0);
                     self.at = (self.at.0 + dx * k, self.at.1 + dz * k);
                 }
                 (left < 3.0 && seen.yarn_speed < 110.0) || self.t >= LONGEST
@@ -394,7 +497,6 @@ impl Pilot {
                 self.t >= seconds
             }
             Step::Rouse => {
-                let lies = |s| matches!(s, State::Doing(Clip::LieDown | Clip::Sleep | Clip::Wake));
                 if self.t <= dt {
                     // Far enough to notice, but not to startle it
                     self.at.0 -= 6.5;
@@ -412,6 +514,61 @@ impl Pilot {
             }
         }
     }
+}
+
+fn on_curve([from, by, to]: [P; 3], k: f64) -> P {
+    let on = |a: f64, b: f64, c: f64| mix(mix(a, b, k), mix(b, c, k), k);
+    (on(from.0, by.0, to.0), on(from.1, by.1, to.1))
+}
+
+/// How close the cat's feet come to the bowl on this way, in cat units. The
+/// body is drawn along behind the paws.
+fn walks_off_bowl(seen: &Seen, way: [P; 3]) -> f64 {
+    const PARTS: u32 = 30;
+    let mut body = seen.body;
+    let mut nearest = f64::MAX;
+    for i in 1..=PARTS {
+        let mouse = on_curve(way, f64::from(i) / f64::from(PARTS));
+        let (dx, dz) = (body.0 - mouse.0, body.1 - mouse.1);
+        let k = (REACH * seen.cat / dx.hypot(dz).max(1e-6)).min(1.0);
+        body = (mouse.0 + dx * k, mouse.1 + dz * k);
+        nearest = nearest.min(seen.island.off_bowl(body, mouse));
+    }
+    nearest.min(seen.island.rests_off_bowl(way[2]))
+}
+
+/// Where the mouse goes to be this far from the yarn, on another side of it if
+/// the cat would stand in the bowl
+fn beside_yarn(seen: &Seen, (x, z): P) -> P {
+    let behind = 1.0 + REACH * seen.cat / x.hypot(z).max(1e-6);
+    let sides = [0.0, 0.4, -0.4, 0.8, -0.8, 1.2, -1.2, 1.7, -1.7, 2.3, -2.3].map(|a: f64| {
+        let (s, c) = a.sin_cos();
+        let (x, z) = (x * c - z * s, x * s + z * c);
+        let mouse = seen.island.for_paws((seen.yarn.0 + x, seen.yarn.1 + z));
+        (mouse, (seen.yarn.0 + x * behind, seen.yarn.1 + z * behind))
+    });
+    let free = sides.iter().find(|(mouse, body)| seen.island.off_bowl(*body, *mouse) >= CLEAR);
+    free.unwrap_or(&sides[0]).0
+}
+
+/// Where to go first to get to `goal` without the body being drawn through the
+/// bowl
+fn round_bowl(seen: &Seen, at: P, goal: P) -> P {
+    let bowl = seen.island.bowl();
+    let keep = seen.island.bowl_size().0 + 26.0 * seen.cat;
+    let (dx, dz) = (goal.0 - at.0, goal.1 - at.1);
+    let part = ((bowl.0 - at.0) * dx + (bowl.1 - at.1) * dz) / (dx * dx + dz * dz).max(1e-6);
+    let off = (at.0 + part * dx - bowl.0, at.1 + part * dz - bowl.1);
+    let near = off.0.hypot(off.1);
+    if !(0.0..1.0).contains(&part) || near >= keep {
+        return goal;
+    }
+    let k = if near < 1e-3 { 0.0 } else { 1.05 * keep / near };
+    seen.island.for_paws((bowl.0 + off.0 * k, bowl.1 + off.1 * k))
+}
+
+fn lies(state: State) -> bool {
+    matches!(state, State::Doing(Clip::LieDown | Clip::Sleep | Clip::Wake))
 }
 
 fn trick(clip: Clip) -> [Step; 2] {
@@ -461,7 +618,7 @@ mod tests {
         let mut pilot = Pilot::new((0.0, 0.0), 5);
         let mut acts = Vec::new();
         for _ in 0..3000 {
-            pilot.tired = 0.5;
+            (pilot.tired, pilot.hungry) = (0.5, 0.5);
             acts.push(pilot.choose());
         }
         assert!(acts.windows(3).all(|a| a[0] != a[1] || a[1] != a[2]));
@@ -483,6 +640,37 @@ mod tests {
             (0..2000).filter(choose).count()
         };
         assert!(after(Act::Sleep) > 700 && after(Act::Stroll) < 250);
+    }
+
+    #[test]
+    fn a_hungry_cat_eats_more() {
+        let meals = |hungry: f64| {
+            let mut pilot = Pilot::new((0.0, 0.0), 9);
+            let choose = |_: &i32| {
+                pilot.hungry = hungry;
+                pilot.choose() == Act::Eat
+            };
+            (0..2000).filter(choose).count()
+        };
+        assert!(meals(0.0) == 0 && meals(1.0) > 150);
+    }
+
+    #[test]
+    fn sleeps_at_night_and_plays_at_dusk() {
+        let share = |light: Light, acts: &[Act]| {
+            let mut pilot = Pilot::new((0.0, 0.0), 9);
+            pilot.light = light;
+            let choose = |_: &i32| {
+                (pilot.tired, pilot.hungry) = (0.5, 0.5);
+                acts.contains(&pilot.choose())
+            };
+            (0..3000).filter(choose).count()
+        };
+        let dusk = Light { dusk: 1.0, dark: 0.0 };
+        let naps = [dusk, Light::DAY, Light::NIGHT].map(|light| share(light, &[Act::Sleep]));
+        assert!(naps[0] * 3 < naps[1] * 2 && naps[1] * 3 < naps[2] * 2, "{naps:?}");
+        let play = [Light::NIGHT, Light::DAY, dusk].map(|light| share(light, &[Act::Hunt, Act::Stroll]));
+        assert!(play.is_sorted(), "{play:?}");
     }
 
     #[test]

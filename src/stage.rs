@@ -7,7 +7,8 @@ use std::f64::consts::TAU;
 use crate::{
     cat::{Cat, Placed, Side, State},
     clips::Clip,
-    island::{CARD_LIGHT, Corner, Island},
+    daylight::Light,
+    island::{CARD_LIGHT, Corner, FULL, Island, KIBBLE},
     math::{mix, smooth},
     mouse::Button,
     ops::{Line, Ops},
@@ -30,6 +31,13 @@ const RIPPLE_SECONDS: f64 = 0.5;
 const ISLAND_SECONDS: f64 = 0.35;
 /// How long a bit of card stays that the cat scratched off
 const SCRAP_SECONDS: f64 = 0.9;
+/// How long the light takes to change when the user wants another
+const LIGHT_SECONDS: f64 = 1.2;
+/// Bites in a full bowl, enough for about four meals
+const BITES: u32 = 48;
+/// Kibbles that fall when the user fills it, and the time between them
+const KIBBLES: u32 = 20;
+const KIBBLE_EVERY: f64 = 0.05;
 
 /// Something to hear
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -37,6 +45,8 @@ pub enum Event {
     Hit(Side),
     /// A paw on the scratching board
     Scratch,
+    /// A kibble falls into the bowl or is eaten
+    Crunch,
     Meow {
         loud: f64,
     },
@@ -105,6 +115,21 @@ impl Scrap {
     }
 }
 
+/// A kibble on its way into the bowl; lengths are in cat units
+struct Kibble {
+    /// From the bowl's middle, for a radius of 1
+    at: (f64, f64),
+    t: f64,
+}
+
+impl Kibble {
+    const SECONDS: f64 = 0.42;
+
+    fn height(&self) -> f64 {
+        90.0 * (1.0 - (self.t / Self::SECONDS).powi(2))
+    }
+}
+
 pub struct Stage {
     width: f64,
     height: f64,
@@ -144,6 +169,15 @@ pub struct Stage {
     island_shown: f64,
     corner: Corner,
     island_size: f64,
+    /// Changes slowly to the light it should be
+    light: Light,
+    light_goal: Light,
+    /// Bites in the bowl
+    food: u32,
+    /// Kibbles that still have to fall, and for how long none has
+    to_pour: u32,
+    pour_clock: f64,
+    kibbles: Vec<Kibble>,
 }
 
 impl Stage {
@@ -179,6 +213,12 @@ impl Stage {
             island_shown: 0.0,
             corner: Corner::default(),
             island_size: 1.0,
+            light: Light::DAY,
+            light_goal: Light::DAY,
+            food: BITES,
+            to_pour: 0,
+            pour_clock: 0.0,
+            kibbles: Vec::new(),
         };
         stage.cat = Cat::new(x, y, stage.intro_scale() * size, reduced_motion);
         stage.cat.set_bounds(width, height);
@@ -271,6 +311,9 @@ impl Stage {
         self.volume.released(at);
         (self.corner, self.island_size) = (corner, size);
         self.mouse = None;
+        if self.pilot.is_none() {
+            self.food = BITES;
+        }
         self.pilot.get_or_insert_with(|| Pilot::new(self.cat.mouse(), seed));
         self.place_island(new);
     }
@@ -281,6 +324,9 @@ impl Stage {
         if self.pilot.take().is_some() {
             self.cat.keep_awake(false);
             self.yarn.set_circle(None);
+            self.yarn.set_bowl(None);
+            self.to_pour = 0;
+            self.kibbles.clear();
             self.cat_before = None;
         }
     }
@@ -292,11 +338,14 @@ impl Stage {
         }
         self.let_go();
         let page = (self.width, self.height);
-        let island = Island::new(page, self.island_size, self.size, self.cat_scale(), self.corner);
+        let mut island = Island::new(page, self.island_size, self.size, self.cat_scale(), self.corner);
+        (island.food, island.light) = (heap(self.food), self.light);
         if new && self.island.as_ref() != Some(&island) {
             self.island_shown = 0.0;
         }
         self.yarn.set_circle(Some(island.for_yarn(self.yarn.r)));
+        let (x, z) = island.bowl();
+        self.yarn.set_bowl(Some([x, z, island.bowl_size().0]));
         if new {
             self.yarn.drop_at(island.x + 0.15 * island.r, island.z + 0.4 * island.r);
         }
@@ -304,6 +353,54 @@ impl Stage {
             pilot.arrive(&island);
         }
         self.island = Some(island);
+    }
+
+    /// Day or night on the island
+    pub fn set_light(&mut self, light: Light) {
+        self.light_goal = light;
+        if self.island.is_none() {
+            self.light = light;
+        }
+    }
+
+    /// Fills the bowl on the island and calls the cat to it
+    pub fn feed(&mut self) {
+        if let Some(pilot) = &mut self.pilot {
+            pilot.call();
+            (self.to_pour, self.pour_clock) = (KIBBLES, 0.0);
+        }
+    }
+
+    /// Food falls into the bowl once the island is there
+    fn pour(&mut self, dt: f64) {
+        if self.to_pour > 0 && self.island_shown == 1.0 {
+            if self.reduced_motion {
+                (self.to_pour, self.food) = (0, BITES);
+            }
+            self.pour_clock += dt;
+            while self.to_pour > 0 && self.pour_clock >= KIBBLE_EVERY {
+                self.pour_clock -= KIBBLE_EVERY;
+                self.to_pour -= 1;
+                let n = f64::from(self.to_pour);
+                let (s, c) = (n * 2.4).sin_cos();
+                let away = 0.55 * (n * 0.618).fract().sqrt();
+                self.kibbles.push(Kibble { at: (away * c, away * s), t: 0.0 });
+            }
+        }
+        let before = self.kibbles.len();
+        for kibble in &mut self.kibbles {
+            kibble.t += dt;
+        }
+        self.kibbles.retain(|k| k.t < Kibble::SECONDS);
+        let fallen = (before - self.kibbles.len()) as u32;
+        if fallen > 0 {
+            self.food = (self.food + fallen * BITES.div_ceil(KIBBLES)).min(BITES);
+            self.events.push(Event::Crunch);
+        }
+        self.light = self.light.towards(self.light_goal, dt / LIGHT_SECONDS);
+        if let Some(island) = &mut self.island {
+            (island.food, island.light) = (heap(self.food), self.light);
+        }
     }
 
     /// The island and how visible it is, from 0 to 1
@@ -326,9 +423,12 @@ impl Stage {
             island,
             state: self.placed.as_ref().map_or(State::Doing(Clip::Idle), |p| p.state),
             cat,
+            body: self.placed.as_ref().map_or((island.x, island.z), |p| (p.x, p.y / SE)),
             yarn: (self.yarn.x, self.yarn.z),
             yarn_radius: self.yarn.r,
             yarn_speed: self.yarn.speed(),
+            // What's still falling counts too
+            food: if self.to_pour > 0 { BITES } else { self.food },
         };
         for what in pilot.update(dt, &seen) {
             self.obey(what, now);
@@ -354,6 +454,12 @@ impl Stage {
             Do::Trick(clip) => self.cat.do_trick(clip),
             Do::Meow(loud) => self.meow(loud),
             Do::KeepAwake(on) => self.cat.keep_awake(on),
+            Do::Eat(on) => self.cat.eat(on),
+            Do::Bite if self.food > 0 => {
+                self.food -= 1;
+                self.events.push(Event::Crunch);
+            }
+            Do::Bite => {}
         }
     }
 
@@ -494,6 +600,7 @@ impl Stage {
             self.take_yarn();
         }
         self.update_island(dt, now);
+        self.pour(dt);
 
         let mut placed = self.cat.update(dt, now);
         if let Some(from) = placed.previous {
@@ -684,6 +791,7 @@ impl Stage {
             self.cat.drop();
         }
         self.over_menu = false;
+        self.cat.eat(false);
         if let Some(pilot) = &mut self.pilot {
             pilot.reset();
             self.cat.keep_awake(true);
@@ -728,7 +836,16 @@ impl Stage {
             let corner = |a: f64, b: f64| (x + (a * c - b * s) * cat, y + (a * s + b * c) * 0.7 * cat);
             let mut line = Line::default();
             line.polygon([corner(-3.6, -1.8), corner(3.2, -2.3), corner(3.8, 1.7), corner(-2.8, 2.2)]);
-            out.fill(line, CARD_LIGHT, 1.0 - smooth(scrap.t, 0.6, SCRAP_SECONDS));
+            out.fill(line, self.light.on(CARD_LIGHT, 0.0), 1.0 - smooth(scrap.t, 0.6, SCRAP_SECONDS));
+        }
+        if let Some(island) = self.island.as_ref().filter(|_| !self.kibbles.is_empty()) {
+            let ((x, z), (r, high)) = (island.bowl(), island.bowl_size());
+            for kibble in &self.kibbles {
+                let at = (x + kibble.at.0 * r, (z + kibble.at.1 * r) * SE - high - kibble.height() * cat);
+                let mut line = Line::default();
+                line.ellipse(at, r * 0.11, r * 0.09);
+                out.fill(line, self.light.on(KIBBLE, 0.8), 1.0);
+            }
         }
         if let Some(cat) = self.placed.as_ref().filter(|_| self.dot > 0.0) {
             for (r, alpha) in [(7.5, 0.1), (6.0, 0.18), (4.5, 0.32)] {
@@ -739,6 +856,11 @@ impl Stage {
         }
         out
     }
+}
+
+/// How full the bowl looks with this many bites in it
+fn heap(food: u32) -> u32 {
+    (food * FULL).div_ceil(BITES)
 }
 
 fn top(small: bool) -> f64 {
@@ -925,12 +1047,25 @@ mod tests {
         assert!((1120.0..=1151.0).contains(&cat.y), "{}", cat.y);
     }
 
+    /// Whether one of the cat's feet stands in the bowl
+    fn in_bowl(stage: &Stage) -> bool {
+        let (cat, island) = (stage.placed.as_ref().unwrap(), stage.island().unwrap().0);
+        let (bowl, (r, _)) = (island.bowl(), island.bowl_size());
+        let (s, c) = cat.pose.root.yaw.sin_cos();
+        cat.pose.legs.iter().any(|l| {
+            let (x, z) = ((l.x * c + l.z * s) * cat.scale, (l.z * c - l.x * s) * cat.scale);
+            l.y < 1.0 && (cat.x + x - bowl.0).hypot(cat.y / SE + z - bowl.1) < r + 3.0 * cat.scale
+        })
+    }
+
     /// On the island for `seconds` in `corner`, looking at every frame once
     /// the cat has arrived
     fn live(corner: Corner, sizes: (f64, f64), seed: u64, seconds: f64, mut look: impl FnMut(&Stage)) -> Play {
         let mut play = Play::ready(900.0, 500.0);
         play.stage.set_size(sizes.0);
         play.stage.set_show_yarn(false);
+        // Some of them at night
+        play.stage.set_light(if seed % 3 == 0 { Light::NIGHT } else { Light::DAY });
         play.stage.go_home(corner, sizes.1, seed, play.now);
         assert!(!play.stage.has_arrived());
         play.wait(4.0);
@@ -955,7 +1090,7 @@ mod tests {
         std::thread::scope(|s| {
             for (corner, sizes, seed) in homes {
                 s.spawn(move || {
-                    let (mut hits, mut widest, mut scraps) = (0, 0.0_f64, 0);
+                    let (mut hits, mut widest, mut scraps, mut trodden) = (0, 0.0_f64, 0, 0);
                     let play = live(corner, sizes, seed, 7200.0, |stage| {
                         let (island, shown) = stage.island().unwrap();
                         assert_eq!(shown, 1.0);
@@ -969,7 +1104,11 @@ mod tests {
                         let scratches = island.is_on_board((cat.mouse.0, cat.mouse.1 / SE));
                         hits += usize::from(cat.hit.is_some() && !scratches && stage.yarn.speed() > 100.0);
                         scraps = scraps.max(stage.scraps.len());
+                        trodden += usize::from(in_bowl(stage));
                     });
+                    // Less than 3% of the time, however little room there is
+                    let trodden = trodden as f64 * DT / 7200.0;
+                    assert!(trodden < 0.03, "sizes {sizes:?}: in the bowl for {trodden} of the time");
                     let scratches = play.events.iter().filter(|e| **e == Event::Scratch).count();
                     assert!(scratches > 100, "sizes {sizes:?}: {scratches} scratches in two hours");
                     assert!((4..=20).contains(&scraps), "{scraps}");
@@ -991,11 +1130,74 @@ mod tests {
                         assert!(play.went_through(State::Doing(clip)), "{clip:?}, sizes {sizes:?}");
                     }
                     assert!(play.went_through(State::Stretch) && play.went_through(State::Meow));
+                    // Nobody fills the bowl
+                    assert!(play.went_through(State::Eat) && play.stage.food == 0, "{}", play.stage.food);
                     let swats = play.events.iter().filter(|e| matches!(e, Event::Hit(_))).count();
                     assert!(hits * 10 > swats * 7, "sizes {sizes:?}: {hits} of {swats} swats moved the yarn");
                 });
             }
         });
+    }
+
+    #[test]
+    fn comes_to_eat_whatever_it_does_when_the_bowl_is_filled() {
+        for seed in 1..25 {
+            // Also in the middle of a nap, a trick or with the yarn in its paws
+            let sizes = [(0.6, 1.0), (1.0, 1.0), (3.0, 1.0), (0.4, 0.8)][seed as usize % 4];
+            let mut play = live(Corner::BottomRight, sizes, seed, f64::from(seed as u32) * 9.0, |_| {});
+            play.stage.food = 0;
+            play.events.clear();
+            play.stage.feed();
+            play.wait(1.6);
+            assert_eq!((play.stage.food, play.stage.island().unwrap().0.food), (BITES, FULL));
+            for _ in 0..1400 {
+                play.wait(DT * 1.01);
+                if play.state() == State::Eat {
+                    break;
+                }
+            }
+            assert_eq!(play.state(), State::Eat, "seed {seed}");
+            play.wait(1.5);
+            let yaw = crate::math::wrap(play.stage.placed.as_ref().unwrap().pose.root.yaw);
+            assert!((-1.3..=-0.35).contains(&yaw), "seed {seed}: its face can't be seen, {yaw}");
+            let (at, mouse) = (play.stage.island().unwrap().0.at_bowl(), play.stage.cat.mouse());
+            assert!((mouse.0 - at.0).hypot(mouse.1 / SE - at.1) < 1.0 && play.stage.yarn_press.is_none());
+            assert!(!in_bowl(&play.stage), "seed {seed}");
+            play.wait(12.0);
+            assert_ne!(play.state(), State::Eat);
+            assert!((BITES - 14..=BITES - 9).contains(&play.stage.food), "{}", play.stage.food);
+        }
+    }
+
+    #[test]
+    fn food_only_falls_on_the_island_and_a_new_one_has_a_full_bowl() {
+        let mut play = Play::ready(300.0, 300.0);
+        play.stage.feed();
+        play.wait(1.0);
+        assert!(play.stage.kibbles.is_empty() && play.stage.to_pour == 0);
+        play.stage.go_home(Corner::BottomRight, 1.0, 1, play.now);
+        play.stage.feed();
+        play.stage.leave_home();
+        assert_eq!(play.stage.to_pour, 0);
+        play.stage.food = 0;
+        play.stage.go_home(Corner::BottomRight, 1.0, 1, play.now);
+        assert_eq!((play.stage.food, play.stage.island().unwrap().0.food), (BITES, FULL));
+        assert!(heap(0) == 0 && heap(1) == 1 && heap(BITES) == FULL);
+    }
+
+    #[test]
+    fn night_falls_slowly_and_a_new_island_is_dark_at_once() {
+        let mut play = Play::ready(300.0, 300.0);
+        play.stage.set_light(Light::NIGHT);
+        play.stage.go_home(Corner::BottomRight, 1.0, 1, play.now);
+        play.wait(2.0);
+        let light = |play: &Play| play.stage.island().unwrap().0.light;
+        assert_eq!(light(&play), Light::NIGHT);
+        play.stage.set_light(Light::DAY);
+        play.wait(0.6);
+        assert!((0.2..0.8).contains(&light(&play).dark), "{:?}", light(&play));
+        play.wait(1.0);
+        assert_eq!(light(&play), Light::DAY);
     }
 
     #[test]

@@ -20,8 +20,11 @@ use crate::{
 };
 
 /// How far in front of the cat's middle its paws land
-const REACH: f64 = clips::PAW_Z + 1.8;
+pub const REACH: f64 = clips::PAW_Z + 1.8;
 const START_YAW: f64 = -FRAC_PI_4;
+/// Where it looks while it eats: it stands beside the bowl, which stays in
+/// sight, and still shows its face
+pub const EAT_YAW: f64 = -1.15;
 const WALK_ON: f64 = 20.0;
 /// Pause after a trick before the next one
 const COOLDOWN: f64 = 1.2;
@@ -97,6 +100,7 @@ pub enum State {
     /// Holding something
     Stretch,
     Meow,
+    Eat,
 }
 
 /// A mouse position in page pixels
@@ -172,6 +176,15 @@ struct Paw {
     chained: bool,
     /// 0 when standing, 1 when walking
     moving: Option<f64>,
+}
+
+/// Eating from a bowl
+#[derive(Default)]
+struct Meal {
+    on: bool,
+    /// How far the head is down
+    strength: f64,
+    clock: f64,
 }
 
 struct Meow {
@@ -370,6 +383,7 @@ pub struct Cat {
     waiting: Option<Vec<Side>>,
     grab: Option<Grab>,
     meow: Option<Meow>,
+    meal: Meal,
     scroll: Scroll,
 
     shown: Values,
@@ -482,6 +496,7 @@ impl Cat {
             waiting: None,
             grab: None,
             meow: None,
+            meal: Meal::default(),
             scroll: Scroll { way: 1.0, until: NEVER, ..Default::default() },
             shown,
             shown_before: shown,
@@ -667,6 +682,18 @@ impl Cat {
         if self.grab.is_none() {
             self.trick = Some(clip);
         }
+    }
+
+    /// Puts its head down in front of the paws and eats
+    pub fn eat(&mut self, on: bool) {
+        if on && self.action.is_resting() {
+            self.stand(0.16);
+        }
+        if on {
+            // The bowl is straight ahead when it looks this way
+            self.turn = Some(Turn { to: EAT_YAW, speed: 120.0 / REACH });
+        }
+        self.meal.on = on;
     }
 
     /// The point it follows, in page pixels
@@ -886,6 +913,7 @@ impl Cat {
         self.apply_paw(&mut p, dt);
         self.apply_grab(&mut p, dt, paws);
         self.apply_meow(&mut p, dt);
+        self.apply_meal(&mut p, dt);
         let held: &[usize] = match (&self.paw, &self.grab) {
             (Some(paw), _) => paw.side.legs(),
             (None, Some(grab)) if grab.strength > 0.02 => Side::Both.legs(),
@@ -931,6 +959,8 @@ impl Cat {
                     return State::Stretch;
                 } else if self.meow.is_some() {
                     return State::Meow;
+                } else if self.meal.on && clip == Clip::Idle && self.gait == Clip::Idle {
+                    return State::Eat;
                 } else if matches!(clip, Clip::Purr360 | Clip::Roll) {
                     clip
                 } else if self.loading {
@@ -1526,6 +1556,30 @@ impl Cat {
         }
     }
 
+    fn apply_meal(&mut self, p: &mut Pose, dt: f64) {
+        let eats = self.meal.on && self.action.clip == Clip::Idle && self.gait == Clip::Idle;
+        let meal = &mut self.meal;
+        meal.strength += (f64::from(u8::from(eats)) - meal.strength) * ease(dt, 0.11);
+        if meal.strength < 0.004 {
+            (meal.strength, meal.clock) = (0.0, 0.0);
+            return;
+        }
+        meal.clock += dt;
+        if eats {
+            // Neither sits down nor turns to the viewer
+            self.still = self.still.min(0.05);
+        }
+        let eating = clips::eat(if self.reduced_motion { 0.0 } else { meal.clock }).values();
+        let mut values = p.values();
+        for (i, v) in values.iter_mut().enumerate() {
+            if matches!(i, 8..26 | 42..49) {
+                *v = mix(*v, eating[i], meal.strength);
+            }
+        }
+        *p = Pose::from_values(&values);
+        p.eyes.open = p.eyes.open.min(mix(1.0, 0.5, meal.strength));
+    }
+
     /// Carries the difference to the pose shown before into the new clip
     fn apply_blend(&mut self, p: &mut Pose, dt: f64) {
         let mut values = p.values();
@@ -1828,6 +1882,7 @@ mod tests {
         match state {
             State::Stretch => "stretch".into(),
             State::Meow => "meow".into(),
+            State::Eat => "eat".into(),
             State::Doing(clip) => {
                 let name = format!("{clip:?}");
                 name[..1].to_lowercase() + &name[1..]

@@ -8,6 +8,9 @@ use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    cat::{EAT_YAW, REACH},
+    daylight::Light,
+    math::smooth,
     ops::{Line, Ops},
     rig::SE,
 };
@@ -28,6 +31,14 @@ const DRAWN: f64 = 210.0;
 const AHEAD: P = (-FRAC_1_SQRT_2, FRAC_1_SQRT_2);
 /// How wide the board is, for a length of 1
 const BOARD_WIDTH: f64 = 0.66;
+/// How high the bowl is, for a radius of 1
+const BOWL_HEIGHT: f64 = 0.4;
+/// How far the feet of a standing cat are from its middle, along its body
+const FEET: f64 = 20.0;
+/// and how wide they stand
+const FOOT: f64 = 5.0;
+/// A full bowl
+pub const FULL: u32 = 8;
 
 /// Where on the page the island is
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -48,6 +59,9 @@ pub struct Island {
     pub r: f64,
     /// Page pixels per cat unit, which the cushion is made for
     cat: f64,
+    /// How much is in the bowl, up to `FULL`
+    pub food: u32,
+    pub light: Light,
 }
 
 impl Island {
@@ -66,7 +80,7 @@ impl Island {
             Corner::TopRight => (right, top),
             Corner::TopLeft => (left, top),
         };
-        Self { x, z: y / SE, r, cat }
+        Self { x, z: y / SE, r, cat, food: FULL, light: Light::DAY }
     }
 
     /// How far from the middle the paws may go. The body is behind them, on
@@ -127,12 +141,62 @@ impl Island {
         along.abs() <= 1.0 && across.abs() <= BOARD_WIDTH
     }
 
+    /// The middle of the food bowl, in front of the tree
+    pub fn bowl(&self) -> P {
+        self.for_paws((self.x - 0.4 * self.r, self.z - 0.25 * self.r))
+    }
+
+    /// Its radius, and how high the food in it is
+    pub fn bowl_size(&self) -> (f64, f64) {
+        let r = (17.0 * self.cat + 8.0).min(self.r * 0.14);
+        (r, r * BOWL_HEIGHT)
+    }
+
+    /// Where the mouse goes for the cat to eat: its feet stand clear of the
+    /// bowl and only its head is over it
+    pub fn at_bowl(&self) -> P {
+        self.short_of_bowl(self.bowl_size().0 + (FEET + FOOT + 11.0 - REACH) * self.cat)
+    }
+
+    /// Where the paws come from, so that the cat looks at the bowl and its
+    /// face can be seen. The body trails behind the paws, so it needs this far
+    /// to turn.
+    pub fn before_bowl(&self) -> P {
+        self.short_of_bowl(self.bowl_size().0 + 44.0 * self.cat)
+    }
+
+    fn short_of_bowl(&self, back: f64) -> P {
+        let ((x, z), (s, c)) = (self.bowl(), EAT_YAW.sin_cos());
+        self.for_paws((x - back * s, z - back * c))
+    }
+
+    /// How far a standing cat's feet are from the bowl, in cat units; below 0
+    /// when they're in it. It looks from its middle to `mouse`.
+    pub fn off_bowl(&self, body: P, mouse: P) -> f64 {
+        let (dx, dz) = (mouse.0 - body.0, mouse.1 - body.1);
+        let long = dx.hypot(dz).max(1e-6);
+        let (dx, dz) = (dx / long, dz / long);
+        let (bowl, feet) = (self.bowl(), FEET * self.cat);
+        let (x, z) = (bowl.0 - body.0, bowl.1 - body.1);
+        let along = (x * dx + z * dz).clamp(-feet, feet);
+        ((x - along * dx).hypot(z - along * dz) - self.bowl_size().0) / self.cat - FOOT
+    }
+
+    /// The same for a cat that has walked there and looks at the viewer
+    pub fn rests_off_bowl(&self, mouse: P) -> f64 {
+        let reach = REACH * self.cat;
+        let off = |yaw: f64| self.off_bowl((mouse.0 - reach * yaw.sin(), mouse.1 - reach * yaw.cos()), mouse);
+        [-1.35, -0.93, -0.5].map(off).into_iter().fold(f64::MAX, f64::min)
+    }
+
     /// In a unit of its own; also returns how many page pixels that is
     pub fn draw(&self) -> (Ops, f64) {
         let unit = self.r / DRAWN;
         let on_floor = |(x, z): P| ((x - self.x) / unit, (z - self.z) / unit * SE);
         let cushion = (on_floor(self.cushion()), self.cushion_radius() / unit);
-        (draw(cushion, (on_floor(self.board()), self.board_size() / unit)), unit)
+        let board = (on_floor(self.board()), self.board_size() / unit);
+        let bowl = (on_floor(self.bowl()), self.bowl_size().0 / unit);
+        (draw(cushion, board, bowl, self.food, self.light), unit)
     }
 }
 
@@ -155,6 +219,16 @@ const CARD_DARK: u32 = 0xB98D58;
 const CARD_INSIDE: u32 = 0xCDA26B;
 /// Where it's scratched open, and the bits that fly off
 pub const CARD_LIGHT: u32 = 0xF3DFBC;
+const BOWL: u32 = 0x6FA9C9;
+const BOWL_LIGHT: u32 = 0x9CCBE2;
+const BOWL_INSIDE: u32 = 0x4C82A3;
+pub const KIBBLE: u32 = 0xA8683A;
+const KIBBLE_LIGHT: u32 = 0xC98A55;
+const KIBBLE_DARK: u32 = 0x7F4B28;
+const METAL: u32 = 0x5B5A66;
+const GLASS: u32 = 0xE9E4D2;
+const GLOW: u32 = 0xFFCE6B;
+const RINGS: u32 = 16;
 
 /// Cut off flat at the bottom
 const UNDERSIDE: [P; 11] = [
@@ -175,6 +249,11 @@ const UNDERSIDE: [P; 11] = [
 const TREE: P = (-112.0, -50.0);
 const CROWN: [(P, f64); 4] =
     [((-23.0, -72.0), 27.0), ((22.0, -76.0), 25.0), ((0.0, -96.0), 29.0), ((2.0, -66.0), 26.0)];
+
+/// The middle of the lantern, which hangs from the tree
+const LANTERN: P = (TREE.0 + 32.0, TREE.1 - 37.0);
+/// How far its light reaches on the floor
+const LIT: f64 = 96.0;
 
 const TUFTS: [P; 9] = [
     (-150.0, 6.0),
@@ -258,6 +337,50 @@ fn crown(grow: f64, by: P) -> Line {
     line
 }
 
+/// The lantern without its light
+fn lantern() -> Line {
+    let (x, y) = LANTERN;
+    let mut line = Line::default();
+    line.pill([x - 6.5, y - 9.0, x + 6.5, y + 9.0], 4.5);
+    line
+}
+
+fn draw_lantern(out: &mut Ops, light: Light) {
+    let (x, y) = LANTERN;
+    let lamp = light.lamp();
+    let bar = |out: &mut Ops, top: f64, bottom: f64, wide: f64| {
+        let mut line = Line::default();
+        line.pill([x - wide, y + top, x + wide, y + bottom], 1.3);
+        out.fill(line, light.on(METAL, 0.3), 1.0);
+    };
+    bar(out, -24.0, -10.0, 1.3);
+    bar(out, -12.0, -8.0, 3.2);
+    out.fill(lantern(), light.on(GLASS, 0.0), 1.0);
+    out.fill(lantern(), GLOW, lamp);
+    out.fill(ellipse((x, y + 1.0), 3.6, 5.2), 0xFFF6D8, 0.35 + 0.65 * lamp);
+    bar(out, -10.0, -6.6, 7.0);
+    bar(out, 6.6, 10.0, 7.0);
+    // Many faint rings make a soft edge
+    for i in 1..=RINGS {
+        let r = 9.0 + 25.0 * f64::from(i) / f64::from(RINGS);
+        out.fill(ellipse(LANTERN, r, r), GLOW, 0.045 * lamp);
+    }
+}
+
+/// The colors at this time of day; what's near the lantern stays bright
+fn shine(ops: &mut Ops, light: Light) {
+    let below = (LANTERN.0, LANTERN.1 + 46.0);
+    for op in &mut ops.list {
+        let b = op.path.bounds();
+        let (wide, high) = (f64::from(b.width()), f64::from(b.height()));
+        let (x, y) = (f64::from(b.left()) + wide / 2.0, f64::from(b.top()) + high / 2.0);
+        let away = (x - below.0).hypot((y - below.1) / SE);
+        // The ground is too big to be lit as a whole
+        let near = if wide > 1.5 * LIT { 0.0 } else { 0.85 * (1.0 - smooth(away, 20.0, LIT)) };
+        op.color = light.on(op.color, near);
+    }
+}
+
 /// A flat board of corrugated card in a frame. `size` is half its length.
 fn draw_board(out: &mut Ops, middle: P, size: f64) {
     let thick = size * 0.13;
@@ -293,14 +416,67 @@ fn draw_board(out: &mut Ops, middle: P, size: f64) {
     }
 }
 
-fn draw((cushion, cushion_radius): (P, f64), (board, board_size): (P, f64)) -> Ops {
+/// A low bowl. `food` goes up to `FULL`.
+fn draw_bowl(out: &mut Ops, (x, y): P, r: f64, food: u32) {
+    let high = r * BOWL_HEIGHT;
+    let ring = |k: f64, up: f64| ellipse((x, y - up), r * k, r * k * SE);
+    out.fill(ellipse((x + r * 0.08, y + r * 0.06), r * 1.12, r * 1.16 * SE), 0, 0.15);
+    // It's narrower at the top
+    let mut side = Line::default();
+    side.move_to(x - r, y);
+    side.quad_to((x - r, y + r * SE * 1.33), (x, y + r * SE));
+    side.quad_to((x + r, y + r * SE * 1.33), (x + r, y));
+    side.line_to(x + r * 0.9, y - high);
+    side.line_to(x - r * 0.9, y - high);
+    side.close();
+    out.fill(ring(1.0, 0.0), BOWL, 1.0);
+    out.fill(side, BOWL, 1.0);
+    out.fill(ring(0.9, high), BOWL_LIGHT, 1.0);
+    out.fill(ring(0.76, high), BOWL_INSIDE, 1.0);
+    if food == 0 {
+        // The bottom, with a few crumbs
+        out.fill(ring(0.5, high * 0.72), BOWL, 0.55);
+        for (dx, dy) in [(-0.22, 0.04), (0.16, -0.05), (0.3, 0.08)] {
+            out.fill(ellipse((x + r * dx, y - high * 0.8 + r * dy), r * 0.04, r * 0.03), KIBBLE_LIGHT, 1.0);
+        }
+        return;
+    }
+    let full = f64::from(food.min(FULL)) / f64::from(FULL);
+    // A heap that gets lower and narrower; the back of it first
+    let mut heap: Vec<(P, f64)> = (0..46)
+        .map(|i| {
+            let away = ((f64::from(i) + 0.5) / 46.0).sqrt();
+            let (s, c) = (f64::from(i) * 2.399_963).sin_cos();
+            let up = high * (0.86 + 0.85 * full * (1.0 - away * away));
+            ((away * c, away * s), up)
+        })
+        .collect();
+    heap.sort_by(|a, b| a.0.1.total_cmp(&b.0.1));
+    let wide = r * (0.42 + 0.26 * full);
+    out.fill(ellipse((x, y - high * 0.88), wide * 1.06, wide * 1.06 * SE), KIBBLE_DARK, 1.0);
+    for (i, ((dx, dz), up)) in heap.into_iter().enumerate() {
+        let at = (x + dx * wide, y + dz * wide * SE - up);
+        let size = r * 0.095;
+        out.fill(ellipse((at.0, at.1 + size * 0.35), size * 1.12, size * 0.9), KIBBLE_DARK, 1.0);
+        out.fill(ellipse(at, size, size * 0.78), if i % 3 == 0 { KIBBLE_LIGHT } else { KIBBLE }, 1.0);
+    }
+}
+
+fn draw(
+    (cushion, cushion_radius): (P, f64),
+    (board, board_size): (P, f64),
+    (bowl, bowl_radius): (P, f64),
+    food: u32,
+    light: Light,
+) -> Ops {
     let mut out = Ops::default();
 
     // The same light rim as the cat and the yarn have
     const RIM: f64 = 9.0;
-    for line in [curve(&UNDERSIDE), curve(&fringe()), curve(&floor()), trunk(), crown(0.0, (0.0, 0.0))] {
+    for line in [curve(&UNDERSIDE), curve(&fringe()), curve(&floor()), trunk(), crown(0.0, (0.0, 0.0)), lantern()] {
         out.stroke(line, STICKER, 1.0, RIM);
     }
+    let rim = out.list.len();
 
     // Rock
     out.fill(curve(&UNDERSIDE), ROCK, 1.0);
@@ -327,13 +503,14 @@ fn draw((cushion, cushion_radius): (P, f64), (board, board_size): (P, f64)) -> O
     out.fill(curve(&fringe()), GRASS_DARK, 1.0);
     out.fill(curve(&floor()), GRASS, 1.0);
     out.clip = out.list.last().map(|op| op.path.clone());
+    let on_grass = out.clip.clone();
     for (at, rx) in [((-64.0, 22.0), 74.0), ((96.0, 38.0), 56.0), ((20.0, -48.0), 60.0)] {
         out.fill(ellipse(at, rx, rx * SE), GRASS_LIGHT, 0.6);
     }
     out.clip = None;
     let hidden = |p: P| {
         let away = |from: P| (p.0 - from.0).hypot((p.1 - from.1) / SE);
-        away(cushion) < cushion_radius + 12.0 || away(board) < board_size + 14.0
+        away(cushion) < cushion_radius + 12.0 || away(board) < board_size + 14.0 || away(bowl) < bowl_radius + 14.0
     };
     for (x, y) in TUFTS.into_iter().filter(|p| !hidden(*p)) {
         for lean in [-4.5, 0.0, 4.5_f64] {
@@ -348,6 +525,7 @@ fn draw((cushion, cushion_radius): (P, f64), (board, board_size): (P, f64)) -> O
         out.fill(ellipse((x, y), 2.0, 1.6), 0xF2C14B, 1.0);
     }
 
+    let ground = out.list.len();
     draw_board(&mut out, board, board_size);
 
     // Cushion
@@ -372,6 +550,24 @@ fn draw((cushion, cushion_radius): (P, f64), (board, board_size): (P, f64)) -> O
         out.fill(ellipse((x + at.0, y + at.1), r, r * 0.8), LEAVES_LIGHT, 1.0);
     }
     out.clip = None;
+
+    draw_bowl(&mut out, bowl, bowl_radius, food);
+    shine(&mut out, light);
+    if light.lamp() > 0.0 {
+        // On the grass, below everything that stands on it
+        let mut pool = Ops { clip: on_grass, ..Default::default() };
+        for i in 1..=RINGS {
+            let r = LIT * f64::from(i) / f64::from(RINGS);
+            pool.fill(ellipse((LANTERN.0, LANTERN.1 + 46.0), r, r * SE), GLOW, 0.05 * light.lamp());
+        }
+        out.list.splice(ground..ground, pool.list);
+    }
+    for op in &mut out.list[..rim] {
+        // Dims less than the rest, as the rims of the cat and the yarn stay
+        // white
+        op.color = Light { dusk: 0.5 * light.dusk, dark: 0.5 * light.dark }.on(STICKER, 0.0);
+    }
+    draw_lantern(&mut out, light);
     out
 }
 
@@ -387,7 +583,9 @@ mod tests {
         for page in [(2048.0, 1104.0), (1366.0, 720.0), (800.0, 560.0)] {
             for size in crate::settings::SIZES {
                 for (i, corner) in CORNERS.into_iter().enumerate() {
-                    let island = Island::new(page, [0.6, 1.0, 2.0][i % 3], size, 1.16 * size, corner);
+                    let mut island = Island::new(page, [0.6, 1.0, 2.0][i % 3], size, 1.16 * size, corner);
+                    // The lantern's light needs room too
+                    island.light = Light::NIGHT;
                     let (ops, unit) = island.draw();
                     let place = Place { x: island.x, y: island.z * SE, scale: unit };
                     let [l, t, r, b] = bounds(&ops.list, place).unwrap();
@@ -425,6 +623,13 @@ mod tests {
             let between = (board.0 - cushion.0).hypot(board.1 - cushion.1);
             assert!(between > island.cushion_radius() + 1.2 * island.board_size(), "{size}");
             assert!(island.is_on_board(board) && !island.is_on_board(island.before_board()), "{size}");
+            // And the bowl, which touches neither
+            let (bowl, (bowl_radius, _)) = (island.bowl(), island.bowl_size());
+            let from = |p: P| (bowl.0 - p.0).hypot(bowl.1 - p.1);
+            assert!(away(bowl) + 1.2 * bowl_radius < island.r, "{size}");
+            assert!(from(board) > bowl_radius + 1.2 * island.board_size(), "{size}");
+            assert!(from(cushion) > bowl_radius + island.cushion_radius(), "{size}");
+            assert!(from(island.before_bowl()) > bowl_radius, "{size}");
             assert!(!island.is_on_board(cushion) && !island.is_on_board((island.x, island.z)), "{size}");
         }
     }
