@@ -22,6 +22,7 @@ use windows::{
 };
 
 use crate::{
+    desktop::Area,
     display::Display,
     draw::{self, Place},
     ops::Op,
@@ -38,6 +39,12 @@ pub struct Layer {
     dc: HDC,
     bitmap: Option<Bitmap>,
     visible: bool,
+    /// Where on the screen it is: left, top, width and height
+    area: [i32; 4],
+    /// 255 is solid
+    alpha: u8,
+    /// Pixels it's moved down
+    down: i32,
 }
 
 struct Bitmap {
@@ -81,7 +88,15 @@ impl Layer {
                 Some(instance),
                 None,
             )?;
-            Ok(Self { hwnd, dc: CreateCompatibleDC(None), bitmap: None, visible: false })
+            Ok(Self {
+                hwnd,
+                dc: CreateCompatibleDC(None),
+                bitmap: None,
+                visible: false,
+                area: [0; 4],
+                alpha: 255,
+                down: 0,
+            })
         }
     }
 
@@ -112,6 +127,17 @@ impl Layer {
         })
     }
 
+    /// Fades or moves what's on it, without painting it again. Also for what's
+    /// shown later.
+    pub fn set_look(&mut self, alpha: f64, down: i32) -> Result<()> {
+        let alpha = (alpha * 255.0).round() as u8;
+        if (alpha, down) == (self.alpha, self.down) {
+            return Ok(());
+        }
+        (self.alpha, self.down) = (alpha, down);
+        if self.visible { self.update() } else { Ok(()) }
+    }
+
     /// Shows what `paint` paints in this area of the display
     fn present(
         &mut self,
@@ -129,9 +155,23 @@ impl Layer {
         if let Some(mut out) = PixmapMut::from_bytes(pixels, bitmap.width as u32, bitmap.height as u32) {
             paint(&mut out);
         }
+        self.area = [display.x + left, display.y + top, width, height];
+        self.update()?;
+        if !self.visible {
+            self.visible = true;
+            // Unlike ShowWindow, this leaves the order of the layers alone
+            let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+            unsafe { SetWindowPos(self.hwnd, None, 0, 0, 0, 0, keep | SWP_SHOWWINDOW)? };
+        }
+        Ok(())
+    }
+
+    /// Gives Windows the picture and where it goes
+    fn update(&self) -> Result<()> {
+        let [x, y, cx, cy] = self.area;
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
-            SourceConstantAlpha: 255,
+            SourceConstantAlpha: self.alpha,
             AlphaFormat: AC_SRC_ALPHA as u8,
             ..Default::default()
         };
@@ -139,22 +179,25 @@ impl Layer {
             UpdateLayeredWindow(
                 self.hwnd,
                 None,
-                Some(&POINT { x: display.x + left, y: display.y + top }),
-                Some(&SIZE { cx: width, cy: height }),
+                Some(&POINT { x, y: y + self.down }),
+                Some(&SIZE { cx, cy }),
                 Some(self.dc),
                 Some(&POINT::default()),
                 COLORREF(0),
                 Some(&blend),
                 ULW_ALPHA,
-            )?;
-            if !self.visible {
-                self.visible = true;
-                // Unlike ShowWindow, this leaves the order of the layers alone
-                let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
-                SetWindowPos(self.hwnd, None, 0, 0, 0, 0, keep | SWP_SHOWWINDOW)?;
-            }
+            )
         }
-        Ok(())
+    }
+
+    pub fn window(&self) -> HWND {
+        self.hwnd
+    }
+
+    /// Where on the screen it is, when it's shown
+    pub fn area(&self) -> Option<Area> {
+        let [x, y, width, height] = self.area;
+        self.visible.then_some([x, y, x + width, y + height])
     }
 
     pub fn hide(&mut self) {

@@ -102,7 +102,7 @@ pub fn open(owner: Box<dyn Owner>, current: Option<&str>, icon: HICON, display: 
         };
         let (label, button) = (w!("STATIC"), w!("BUTTON"));
         let current = HSTRING::from(current.map_or("Press a key combination".into(), keys::display));
-        add(label, w!("Show/hide hotkey"), 0, HEADING)?;
+        add(label, w!("Cat island hotkey"), 0, HEADING)?;
         add(label, PCWSTR(current.as_ptr()), SS_CENTER | SS_CENTERIMAGE | WS_BORDER.0, COMBO)?;
         let help = w!("Hold Ctrl, Alt, Shift or Win and press a key. F1–F24 also work alone. Esc cancels.");
         add(label, help, 0, HELP)?;

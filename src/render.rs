@@ -4,13 +4,14 @@
 use std::{
     sync::{
         Arc, LazyLock,
-        mpsc::{Receiver, Sender},
+        mpsc::{Receiver, RecvTimeoutError, Sender},
     },
     thread,
     time::{Duration, Instant},
 };
 
 use windows::Win32::{
+    Foundation::HWND,
     Graphics::Dwm::{DWM_TIMING_INFO, DwmFlush, DwmGetCompositionTimingInfo},
     System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
 };
@@ -18,10 +19,15 @@ use windows::Win32::{
 use crate::{
     badge::Badge,
     coat::Fur,
+    desktop,
     display::{self, Display},
     draw::Place,
+    island::{Corner, Island},
+    math::smooth,
     mouse::{Event, Kind},
     painter::Painter,
+    pilot,
+    rig::SE,
     settings::Store,
     shape::Shaper,
     sound,
@@ -44,11 +50,17 @@ pub enum Msg {
     /// Monitors or their scaling changed
     Displays,
     Visible(bool),
+    /// The cat lives on the island in this corner and of this size, or follows
+    /// the mouse
+    Home(Option<(Corner, f64)>),
 }
 
 /// Menus open above the cat a little after the click, so it moves back on top
 /// at these times
 const RAISE_AFTER: [f64; 3] = [0.12, 0.35, 0.8];
+
+/// How often to look which windows are above the island
+const LOOK_EVERY: f64 = 0.25;
 
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
@@ -78,36 +90,62 @@ fn refresh_near(now: Instant) -> Option<Instant> {
 
 /// From the lowest to the highest, except that the yarn may be behind the cat
 struct Layers {
+    island: Layer,
     marks: Layer,
     yarn: Layer,
     cat: Layer,
     volume: Layer,
     badge: Layer,
     yarn_in_front: bool,
+    /// These are on the desktop with the island, below every app
+    yarn_low: bool,
+    cat_low: bool,
     /// The yarn on screen is up to date as long as it lies still
     yarn_still: bool,
     yarn_painter: Painter,
+    /// The island on screen; it's only painted when it changes
+    painted: Option<Island>,
 }
 
 impl Layers {
     fn new() -> windows::core::Result<Self> {
         let layers = Self {
+            island: Layer::new()?,
             marks: Layer::new()?,
             yarn: Layer::new()?,
             cat: Layer::new()?,
             volume: Layer::new()?,
             badge: Layer::new()?,
             yarn_in_front: false,
+            yarn_low: false,
+            cat_low: false,
             yarn_still: false,
             yarn_painter: Painter::new(),
+            painted: None,
         };
         layers.raise();
         Ok(layers)
     }
 
+    /// From the lowest to the highest, those on the desktop or those on top
+    fn on(&self, desktop: bool) -> Vec<&Layer> {
+        let (yarn, cat) = ((&self.yarn, self.yarn_low), (&self.cat, self.cat_low));
+        let (low, high) = if self.yarn_in_front { (cat, yarn) } else { (yarn, cat) };
+        [(&self.island, true), (&self.marks, self.cat_low), low, high, (&self.volume, false), (&self.badge, false)]
+            .into_iter()
+            .filter(|(_, is_low)| *is_low == desktop)
+            .map(|(layer, _)| layer)
+            .collect()
+    }
+
+    fn windows_on_desktop(&self) -> Vec<HWND> {
+        self.on(true).iter().rev().map(|layer| layer.window()).collect()
+    }
+
+    /// Puts every layer where it belongs among the other windows
     fn raise(&self) {
-        let (low, high) = if self.yarn_in_front { (&self.cat, &self.yarn) } else { (&self.yarn, &self.cat) };
-        window::raise([&self.marks, low, high, &self.volume, &self.badge]);
+        window::raise(self.on(false));
+        desktop::settle(&self.windows_on_desktop());
     }
 }
 
@@ -120,6 +158,9 @@ struct Renderer {
     layers: Option<Layers>,
     badge: Option<Badge>,
     raise_at: Vec<f64>,
+    look_at: f64,
+    /// An app hides the island, so there's nothing to draw
+    covered: bool,
     store: Arc<Store>,
     saved_volume: f64,
     sound: Sender<sound::Msg>,
@@ -149,6 +190,8 @@ pub fn run(messages: &Receiver<Msg>, store: Arc<Store>, sound: Sender<sound::Msg
         layers: None,
         badge: None,
         raise_at: Vec::new(),
+        look_at: 0.0,
+        covered: false,
         store,
         saved_volume: settings.volume,
         sound,
@@ -167,6 +210,21 @@ impl Renderer {
             if self.layers.is_none() {
                 let Ok(message) = messages.recv() else { return };
                 self.on_message(message);
+                before = Instant::now();
+                continue;
+            }
+            if self.covered {
+                match messages.recv_timeout(Duration::from_secs_f64(LOOK_EVERY)) {
+                    Ok(message) => {
+                        // It may bring the cat back into view
+                        self.set_covered(false);
+                        self.look_at = seconds(Instant::now()) + LOOK_EVERY;
+                        self.on_message(message);
+                    }
+                    Err(RecvTimeoutError::Timeout) => self.look_around(),
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+                window::pump_messages();
                 before = Instant::now();
                 continue;
             }
@@ -217,13 +275,20 @@ impl Renderer {
             }
             Msg::ReducedMotion(on) => self.stage.set_reduced_motion(on),
             Msg::Displays => {
-                if let Some(display) =
-                    display::cursor().and_then(|(x, y)| Display::nearest(x, y)).filter(|d| *d != self.display)
-                {
+                // The island stays on its monitor
+                let here = if self.stage.is_home() { Some(self.display.middle()) } else { display::cursor() };
+                if let Some(display) = here.and_then(|(x, y)| Display::nearest(x, y)).filter(|d| *d != self.display) {
                     self.move_to(display);
                 }
             }
             Msg::Visible(on) => self.set_visible(on),
+            Msg::Home(Some((corner, size))) => {
+                self.stage.go_home(corner, size, pilot::seed(), seconds(Instant::now()));
+            }
+            Msg::Home(None) => {
+                self.stage.leave_home();
+                self.go_to_mouse();
+            }
         }
     }
 
@@ -241,13 +306,37 @@ impl Renderer {
                 Ok(layers) => self.layers = Some(layers),
                 Err(err) => eprintln!("Couldn't show the cat. {err}"),
             }
-            if let Some((x, y)) = display::cursor() {
-                self.on_input(Event { kind: Kind::Move, x, y, at: Instant::now() }, false);
-            }
+            self.go_to_mouse();
         } else {
             self.stage.let_go();
             self.badge = None;
             self.layers = None;
+            self.covered = false;
+        }
+    }
+
+    fn set_covered(&mut self, covered: bool) {
+        if self.covered != covered {
+            self.covered = covered;
+            self.tell(sound::Msg::Visible(!covered));
+        }
+    }
+
+    /// Keeps the island right above the desktop, and rests while an app hides
+    /// it
+    fn look_around(&mut self) {
+        let Some(layers) = &self.layers else { return };
+        let Some(area) = layers.island.area() else { return };
+        let view = desktop::look(&layers.windows_on_desktop(), area);
+        if !view.settled {
+            layers.raise();
+        }
+        self.set_covered(view.covered && layers.cat_low && self.badge.is_none());
+    }
+
+    fn go_to_mouse(&mut self) {
+        if let Some((x, y)) = display::cursor() {
+            self.on_input(Event { kind: Kind::Move, x, y, at: Instant::now() }, false);
         }
     }
 
@@ -258,11 +347,13 @@ impl Renderer {
         self.badge = None;
         if let Some(layers) = &mut self.layers {
             layers.yarn_still = false;
+            layers.painted = None;
         }
     }
 
     fn on_input(&mut self, event: Event, on_file: bool) {
-        if self.layers.is_none() {
+        // On the island, the cat doesn't mind the mouse
+        if self.layers.is_none() || self.stage.is_home() {
             return;
         }
         let Event { kind, x, y, at } = event;
@@ -299,6 +390,10 @@ impl Renderer {
         if let Err(err) = self.draw(now) {
             eprintln!("Couldn't draw. {err}");
         }
+        if now >= self.look_at {
+            self.look_at = now + LOOK_EVERY;
+            self.look_around();
+        }
         let due = self.raise_at.len();
         self.raise_at.retain(|at| *at > now);
         if let Some(layers) = self.layers.as_ref().filter(|_| self.raise_at.len() < due) {
@@ -312,6 +407,19 @@ impl Renderer {
         let zoom = display.scale;
         let on_page = Place { x: 0.0, y: 0.0, scale: zoom };
 
+        if let Some((island, shown)) = self.stage.island() {
+            let shown = smooth(shown, 0.0, 1.0);
+            layers.island.set_look(shown, ((1.0 - shown) * 26.0 * zoom) as i32)?;
+            if layers.painted.as_ref() != Some(island) {
+                let (ops, unit) = island.draw();
+                let place = Place { x: island.x * zoom, y: island.z * SE * zoom, scale: unit * zoom };
+                layers.island.show(&ops.list, place, display)?;
+                layers.painted = Some(island.clone());
+            }
+        } else if layers.painted.take().is_some() {
+            layers.island.hide();
+        }
+
         layers.marks.show(&self.stage.marks().list, on_page, display)?;
 
         let still = self.stage.yarn.is_still();
@@ -319,9 +427,10 @@ impl Renderer {
         if paint_yarn {
             layers.yarn_painter.start(&self.stage.yarn, display);
         }
-        let in_front = self.stage.yarn_in_front();
-        if in_front != layers.yarn_in_front {
-            layers.yarn_in_front = in_front;
+        // On its way to the island, the cat still runs over the apps
+        let order = (self.stage.yarn_in_front(), self.stage.is_home(), self.stage.has_arrived());
+        if order != (layers.yarn_in_front, layers.yarn_low, layers.cat_low) {
+            (layers.yarn_in_front, layers.yarn_low, layers.cat_low) = order;
             layers.raise();
         }
 
@@ -408,6 +517,8 @@ mod tests {
         phase("meowing", 1.5, 0.0);
         phase("falling asleep", 6.0, 0.0);
         phase("sleeping", 8.0, 0.0);
+        send.send(Msg::Home(Some((Corner::BottomRight, 1.0)))).unwrap();
+        phase("on the island", 30.0, 0.0);
         send.send(Msg::Visible(false)).unwrap();
         phase("hidden", 2.0, 0.0);
         drop(send);

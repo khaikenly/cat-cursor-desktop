@@ -7,9 +7,11 @@ use std::f64::consts::TAU;
 use crate::{
     cat::{Cat, Placed, Side, State},
     clips::Clip,
+    island::{Corner, Island},
     math::{mix, smooth},
     mouse::Button,
     ops::{Line, Ops},
+    pilot::{Do, Pilot, Seen},
     pose::ROOT_YAW,
     rig::{CE, SE},
     volume::Volume,
@@ -24,6 +26,8 @@ const DRAG_START: f64 = 4.0;
 /// and how long the button is down before the cat takes the yarn anyway
 const DRAG_WAIT: f64 = 0.22;
 const RIPPLE_SECONDS: f64 = 0.5;
+/// How long the island takes to appear and to go away
+const ISLAND_SECONDS: f64 = 0.35;
 
 /// Something to hear
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -98,6 +102,14 @@ pub struct Stage {
     pub volume: Volume,
     pub placed: Option<Placed>,
     events: Vec<Event>,
+    /// Plays with the cat while it's on the island, instead of the mouse
+    pilot: Option<Pilot>,
+    /// Stays a moment after the cat left
+    island: Option<Island>,
+    /// How visible it is
+    island_shown: f64,
+    corner: Corner,
+    island_size: f64,
 }
 
 impl Stage {
@@ -126,6 +138,11 @@ impl Stage {
             volume: Volume::default(),
             placed: None,
             events: Vec::new(),
+            pilot: None,
+            island: None,
+            island_shown: 0.0,
+            corner: Corner::default(),
+            island_size: 1.0,
         };
         stage.cat = Cat::new(x, y, stage.intro_scale() * size, reduced_motion);
         stage.cat.set_bounds(width, height);
@@ -163,6 +180,12 @@ impl Stage {
         let small = self.is_small();
         self.yarn.set_bounds(width, top(small), height - BOTTOM, yarn_scale(small));
         self.cat_before = None;
+        self.place_island(true);
+    }
+
+    /// Page pixels per cat unit at the size the user chose
+    fn cat_scale(&self) -> f64 {
+        self.scale() * self.size
     }
 
     fn apply_scale(&mut self) {
@@ -174,12 +197,13 @@ impl Stage {
         if self.intro.is_none() {
             self.apply_scale();
         }
+        self.place_island(false);
     }
 
     pub fn set_show_yarn(&mut self, on: bool) {
         self.show_yarn = on;
         self.cat_before = None;
-        if !on && self.yarn_press.take().is_some_and(|p| p.held) {
+        if !self.shows_yarn() && self.yarn_press.take().is_some_and(|p| p.held) {
             self.cat.drop();
         }
     }
@@ -190,7 +214,111 @@ impl Stage {
     }
 
     pub fn set_over_menu(&mut self, on: bool) {
-        self.over_menu = on;
+        self.over_menu = on && !self.is_home();
+    }
+
+    // The island
+
+    pub fn is_home(&self) -> bool {
+        self.pilot.is_some()
+    }
+
+    /// The cat is on the island, no longer on its way there
+    pub fn has_arrived(&self) -> bool {
+        self.pilot.as_ref().is_some_and(Pilot::has_arrived)
+    }
+
+    /// The cat leaves the mouse and lives on an island in this corner, where
+    /// `seed` decides what it does. Also changes the island it's on.
+    pub fn go_home(&mut self, corner: Corner, size: f64, seed: u64, at: f64) {
+        let new = !self.is_home() || corner != self.corner;
+        self.volume.released(at);
+        (self.corner, self.island_size) = (corner, size);
+        self.mouse = None;
+        self.pilot.get_or_insert_with(|| Pilot::new(self.cat.mouse(), seed));
+        self.place_island(new);
+    }
+
+    /// The cat follows the mouse again, from the next time it moves
+    pub fn leave_home(&mut self) {
+        self.let_go();
+        if self.pilot.take().is_some() {
+            self.cat.keep_awake(false);
+            self.yarn.set_circle(None);
+            self.cat_before = None;
+        }
+    }
+
+    /// Puts the island where it belongs. A new one appears with new yarn.
+    fn place_island(&mut self, new: bool) {
+        if self.pilot.is_none() {
+            return;
+        }
+        self.let_go();
+        let page = (self.width, self.height);
+        let island = Island::new(page, self.island_size, self.size, self.cat_scale(), self.corner);
+        if new && self.island.as_ref() != Some(&island) {
+            self.island_shown = 0.0;
+        }
+        self.yarn.set_circle(Some(island.for_yarn(self.yarn.r)));
+        if new {
+            self.yarn.drop_at(island.x + 0.15 * island.r, island.z + 0.4 * island.r);
+        }
+        if let Some(pilot) = &mut self.pilot {
+            pilot.arrive(&island);
+        }
+        self.island = Some(island);
+    }
+
+    /// The island and how visible it is, from 0 to 1
+    pub fn island(&self) -> Option<(&Island, f64)> {
+        self.island.as_ref().map(|island| (island, self.island_shown))
+    }
+
+    fn update_island(&mut self, dt: f64, now: f64) {
+        let by = dt / ISLAND_SECONDS;
+        self.island_shown = (self.island_shown + if self.is_home() { by } else { -by }).clamp(0.0, 1.0);
+        if !self.is_home() && self.island_shown == 0.0 {
+            self.island = None;
+        }
+        if self.intro.is_some() {
+            return;
+        }
+        let cat = self.cat_scale();
+        let (Some(pilot), Some(island)) = (&mut self.pilot, &self.island) else { return };
+        let seen = Seen {
+            island,
+            state: self.placed.as_ref().map_or(State::Doing(Clip::Idle), |p| p.state),
+            cat,
+            yarn: (self.yarn.x, self.yarn.z),
+            yarn_radius: self.yarn.r,
+            yarn_speed: self.yarn.speed(),
+        };
+        for what in pilot.update(dt, &seen) {
+            self.obey(what, now);
+        }
+    }
+
+    fn obey(&mut self, what: Do, now: f64) {
+        let (x, y) = self.cat.mouse();
+        match what {
+            Do::Move(x, y) => self.cat.mouse_moved(x, y, now),
+            Do::Press(side) => self.cat.press(side, x, y, now),
+            Do::TakeYarn => {
+                self.yarn_press = Some(Press { x, y, since: now, held: false, t: 0.0 });
+                self.take_yarn();
+            }
+            Do::DropYarn => {
+                if self.yarn_press.take().is_some_and(|p| p.held) {
+                    self.cat.drop();
+                    self.yarn.release();
+                }
+            }
+            Do::Scroll(by) => self.cat.scrolled(0.0, by, now),
+            Do::Trick(clip) => self.cat.do_trick(clip),
+            Do::Meow(loud) => self.meow(loud),
+            Do::KeepAwake(on) => self.cat.keep_awake(on),
+        }
     }
 
     // The mouse
@@ -329,6 +457,7 @@ impl Stage {
         if self.yarn_press.as_ref().is_some_and(|p| !p.held && now - p.since >= DRAG_WAIT) {
             self.take_yarn();
         }
+        self.update_island(dt, now);
 
         let mut placed = self.cat.update(dt, now);
         if let Some(from) = placed.previous {
@@ -344,7 +473,7 @@ impl Stage {
             placed.x = mix(self.width / 2.0 - 14.0 * scale, placed.x, k);
             placed.y = mix(self.middle() + 48.0 * scale, placed.y, k);
         }
-        if self.show_yarn {
+        if self.shows_yarn() {
             self.update_yarn(dt, &placed);
         }
         for ripple in &mut self.ripples {
@@ -388,7 +517,7 @@ impl Stage {
 
     /// A paw hit the floor: rings spread, and the yarn flies when it's near
     fn hit(&mut self, side: Side, (x, y): (f64, f64)) {
-        if !self.show_yarn {
+        if !self.shows_yarn() {
             return;
         }
         let scale = self.scale();
@@ -412,10 +541,15 @@ impl Stage {
         let outwards = if away > 4.0 { 0.45 / away } else { 0.0 };
         let (x, z) = (s + dx * outwards, c + dz * outwards);
         let l = x.hypot(z);
-        let speed = (760.0 + 160.0 * scale) * strong / if l == 0.0 { 1.0 } else { l };
+        // On the island it shouldn't fly from one edge to the other
+        let (far, up) = match &self.island {
+            Some(island) if self.pilot.is_some() => (1.5 * island.r, 130.0),
+            _ => (760.0 + 160.0 * scale, 210.0),
+        };
+        let speed = far * strong / if l == 0.0 { 1.0 } else { l };
         ball.vx *= 0.2;
         ball.vz *= 0.2;
-        ball.push(x * speed, z * speed, 210.0);
+        ball.push(x * speed, z * speed, up);
     }
 
     fn update_yarn(&mut self, dt: f64, cat: &Placed) {
@@ -434,7 +568,7 @@ impl Stage {
             let k = (1.0 - (-dt / 0.035).exp()).max((press.t / 0.3).min(1.0));
             ball.carry(mix(ball.x, x, k), mix(ball.z, y / SE, k), dt);
             self.cat_before = None;
-        } else if self.intro.is_none() && !self.mouse.is_some_and(|m| self.is_aimed_at(m)) {
+        } else if self.intro.is_none() && !self.is_yarn_wanted() {
             self.nudge_yarn(dt, cat);
         } else {
             self.cat_before = None;
@@ -446,9 +580,12 @@ impl Stage {
     }
 
     /// The mouse is about to press the yarn, so the cat shouldn't kick it away
-    fn is_aimed_at(&self, (x, y): (f64, f64)) -> bool {
+    fn is_yarn_wanted(&self) -> bool {
+        if let Some(pilot) = &self.pilot {
+            return pilot.is_careful();
+        }
         let center = self.yarn.center();
-        (x - center.0).hypot(y - center.1) < self.yarn.r + 34.0
+        self.mouse.is_some_and(|(x, y)| (x - center.0).hypot(y - center.1) < self.yarn.r + 34.0)
     }
 
     /// The walking cat pushes the yarn out of its way
@@ -484,6 +621,14 @@ impl Stage {
             self.cat.drop();
         }
         self.over_menu = false;
+        if let Some(pilot) = &mut self.pilot {
+            pilot.reset();
+            self.cat.keep_awake(true);
+            // It was still running
+            if let Some(island) = self.island.as_ref().filter(|_| !pilot.has_arrived()) {
+                pilot.arrive(island);
+            }
+        }
     }
 
     // What to show
@@ -492,8 +637,9 @@ impl Stage {
         !self.yarn_held && self.placed.as_ref().is_some_and(|cat| self.yarn.z * SE > cat.y)
     }
 
+    /// The island always has yarn
     pub fn shows_yarn(&self) -> bool {
-        self.show_yarn
+        self.show_yarn || self.is_home()
     }
 
     /// Rings where a paw hit and the dot where the mouse is
@@ -687,6 +833,133 @@ mod tests {
         let cat = play.stage.placed.as_ref().unwrap();
         // The middle of its body is a little behind the paws
         assert!((1120.0..=1151.0).contains(&cat.y), "{}", cat.y);
+    }
+
+    /// On the island for `seconds` in `corner`, looking at every frame once
+    /// the cat has arrived
+    fn live(corner: Corner, sizes: (f64, f64), seed: u64, seconds: f64, mut look: impl FnMut(&Stage)) -> Play {
+        let mut play = Play::ready(900.0, 500.0);
+        play.stage.set_size(sizes.0);
+        play.stage.set_show_yarn(false);
+        play.stage.go_home(corner, sizes.1, seed, play.now);
+        assert!(!play.stage.has_arrived());
+        play.wait(4.0);
+        assert!(play.stage.has_arrived());
+        for _ in 0..(seconds / DT) as usize {
+            play.wait(DT * 1.01);
+            look(&play.stage);
+        }
+        play
+    }
+
+    #[test]
+    fn lives_on_the_island_without_leaving_it() {
+        let homes = [
+            (Corner::BottomRight, (0.6, 1.0), 1),
+            (Corner::BottomLeft, (1.0, 1.0), 2),
+            (Corner::TopRight, (0.4, 0.6), 3),
+            (Corner::TopLeft, (3.0, 1.0), 4),
+            (Corner::BottomRight, (1.75, 0.6), 5),
+            (Corner::BottomRight, (0.6, 2.0), 6),
+        ];
+        std::thread::scope(|s| {
+            for (corner, sizes, seed) in homes {
+                s.spawn(move || {
+                    let (mut hits, mut widest) = (0, 0.0_f64);
+                    let play = live(corner, sizes, seed, 7200.0, |stage| {
+                        let (island, shown) = stage.island().unwrap();
+                        assert_eq!(shown, 1.0);
+                        let away = |x: f64, z: f64| (x - island.x).hypot(z - island.z) / island.r;
+                        let cat = stage.placed.as_ref().unwrap();
+                        widest = widest.max(away(cat.x, cat.y / SE));
+                        assert!(widest < 1.0, "cat, sizes {sizes:?}: {widest}");
+                        let yarn = away(stage.yarn.x, stage.yarn.z);
+                        assert!(yarn < 1.0, "yarn, sizes {sizes:?}: {yarn}");
+                        assert!(stage.shows_yarn() && stage.dot == 0.0);
+                        hits += usize::from(cat.hit.is_some() && stage.yarn.speed() > 100.0);
+                    });
+                    // Everything the cat can do
+                    for clip in [
+                        Clip::Idle,
+                        Clip::Walk,
+                        Clip::Sit,
+                        Clip::LieDown,
+                        Clip::Sleep,
+                        Clip::Wake,
+                        Clip::PawLeft,
+                        Clip::PawRight,
+                        Clip::PawBoth,
+                        Clip::Roll,
+                        Clip::Purr360,
+                        Clip::SpinFall,
+                    ] {
+                        assert!(play.went_through(State::Doing(clip)), "{clip:?}, sizes {sizes:?}");
+                    }
+                    assert!(play.went_through(State::Stretch) && play.went_through(State::Meow));
+                    let swats = play.events.iter().filter(|e| matches!(e, Event::Hit(_))).count();
+                    assert!(hits * 10 > swats * 7, "sizes {sizes:?}: {hits} of {swats} swats moved the yarn");
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn runs_to_the_island_and_back_to_the_mouse() {
+        let mut play = Play::ready(300.0, 300.0);
+        play.stage.set_show_yarn(false);
+        play.stage.go_home(Corner::BottomRight, 1.0, 1, play.now);
+        assert!(play.stage.island().unwrap().1 == 0.0 && play.stage.shows_yarn());
+        play.wait(1.0);
+        assert!(play.went_through(State::Doing(Clip::Run)));
+        assert_eq!(play.stage.island().unwrap().1, 1.0);
+        play.wait(2.0);
+        play.stage.leave_home();
+        play.stage.mouse_moved(300.0, 300.0, play.now);
+        assert!(!play.stage.shows_yarn());
+        play.wait(1.5);
+        let cat = play.stage.placed.as_ref().unwrap();
+        assert!(cat.away < 5.0 && play.stage.island().is_none(), "{}", cat.away);
+        // It naps again by itself
+        play.wait(8.0);
+        assert_eq!(play.state(), State::Doing(Clip::Sleep));
+    }
+
+    #[test]
+    fn keeps_running_to_the_island_after_a_pause() {
+        let mut play = Play::ready(300.0, 300.0);
+        play.stage.go_home(Corner::BottomRight, 1.0, 1, play.now);
+        play.wait(0.5);
+        play.stage.let_go();
+        assert!(!play.stage.has_arrived());
+        play.wait(3.5);
+        let (island, cat) = (play.stage.island().unwrap().0, play.stage.placed.as_ref().unwrap());
+        assert!(play.stage.has_arrived() && (cat.x - island.x).hypot(cat.y / SE - island.z) < island.r);
+    }
+
+    #[test]
+    fn the_island_waits_for_the_intro_and_follows_the_size_and_the_page() {
+        let mut play = Play::new();
+        play.stage.go_home(Corner::BottomRight, 1.0, 1, play.now);
+        play.wait(8.0);
+        let on_island = |play: &Play| {
+            let (island, cat) = (play.stage.island().unwrap().0, play.stage.placed.as_ref().unwrap());
+            (cat.x - island.x).hypot(cat.y / SE - island.z) < island.r
+        };
+        assert!(on_island(&play));
+        play.stage.set_size(2.0);
+        play.wait(4.0);
+        assert!(on_island(&play) && play.stage.island().unwrap().0.r > 330.0);
+        // A smaller island doesn't fade in again
+        play.stage.go_home(Corner::BottomRight, 0.7, 1, play.now);
+        assert!(play.stage.island().unwrap().1 == 1.0 && play.stage.island().unwrap().0.r < 250.0);
+        play.wait(4.0);
+        assert!(on_island(&play));
+        play.stage.resize(1280.0, 680.0);
+        play.wait(4.0);
+        assert!(on_island(&play) && play.stage.island().unwrap().0.x < 1280.0);
+        play.stage.go_home(Corner::TopLeft, 1.0, 1, play.now);
+        play.wait(4.0);
+        assert!(on_island(&play) && play.stage.island().unwrap().0.x < 640.0);
     }
 
     #[test]

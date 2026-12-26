@@ -360,6 +360,8 @@ pub struct Cat {
 
     action: Action,
     loading: bool,
+    /// Stays sitting instead of falling asleep
+    keep_awake: bool,
     spinner: f64,
     spinner_clock: f64,
     paw: Option<Paw>,
@@ -472,6 +474,7 @@ impl Cat {
             hop: 0.0,
             action: Action::new(Clip::Idle, 0.0),
             loading: false,
+            keep_awake: false,
             spinner: 0.0,
             spinner_clock: 0.0,
             paw: None,
@@ -651,6 +654,24 @@ impl Cat {
 
     pub fn set_loading(&mut self, on: bool) {
         self.loading = on;
+    }
+
+    // Not in the original: for the island, where nobody moves the mouse
+
+    pub fn keep_awake(&mut self, on: bool) {
+        self.keep_awake = on;
+    }
+
+    /// Falls over or purrs without the mouse being shaken
+    pub fn do_trick(&mut self, clip: Clip) {
+        if self.grab.is_none() {
+            self.trick = Some(clip);
+        }
+    }
+
+    /// The point it follows, in page pixels
+    pub fn mouse(&self) -> (f64, f64) {
+        (self.mouse.x, self.mouse.y)
     }
 
     pub fn set_bounds(&mut self, width: f64, height: f64) {
@@ -1028,7 +1049,7 @@ impl Cat {
                     self.get_going(hurried(RUN_WAKES) || self.loading);
                 } else if clip == Clip::LieDown && self.action.t >= 1.0 {
                     self.start(Clip::Sleep, 0.05, 0.0);
-                } else if clip == Clip::Sit && self.still > 2.2 {
+                } else if clip == Clip::Sit && self.still > 2.2 && !self.keep_awake {
                     self.start(Clip::LieDown, 0.12, FACTS.sit_at);
                 }
             }

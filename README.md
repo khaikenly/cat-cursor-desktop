@@ -36,9 +36,11 @@ Click the icon to show or hide the cat. Right-click it for the menu:
 | Sound | Turns meows, purring and other sounds on or off |
 | Show yarn | Shows a ball of yarn that the cat can push and carry |
 | Bigger / Smaller / Reset size | Sizes from 40% to 300% |
+| Cat island | Sends the cat to its island, or back to the mouse |
+| Island corner and size | Chooses the corner of the screen for the island and makes it bigger or smaller |
 | Show cat | Shows or hides the cat |
 | Pause in games and full-screen apps | Hides the cat while one is in front |
-| Set show/hide hotkey… | Records a key combination that shows or hides the cat |
+| Set island hotkey… | Records a key combination that sends the cat to its island and back |
 | Start with Windows | Opens the app when you sign in |
 | Quit | Closes the app |
 
@@ -49,6 +51,12 @@ Things to try:
 - **Drag a file** on the desktop or in File Explorer, and the cat holds it.
 - **Press the volume keys** to make the cat meow. The volume pill at the left edge is a toy; Windows changes the real volume as usual.
 
+### The island
+
+Press the hotkey, or choose **Cat island** in the menu, and the cat runs to a small island in a corner of the desktop. There it lives on its own: it strolls, hunts and carries the yarn, sits, naps on its cushion and sometimes rolls about. What it does next is random, and the more it plays, the sooner it gets sleepy. Press the hotkey again to call it back to the mouse.
+
+The island lies on the desktop, so your other windows cover it. While one hides it completely, the cat rests and uses almost no processor time. The island grows with the cat's size and always has yarn, even when **Show yarn** is off.
+
 The cat never gets in the way of your clicks: they go to whatever is underneath.
 
 ### Settings
@@ -57,7 +65,7 @@ Settings are saved in `%APPDATA%\cat-native\settings.json`. To go back to the de
 
 ### Privacy
 
-While the cat is visible, the app watches the mouse and the three volume keys (up, down and mute) everywhere in Windows. It ignores all other keys, and it never connects to the internet. While the cat is hidden or paused, it watches neither.
+While the cat follows the mouse, the app watches the mouse and the three volume keys (up, down and mute) everywhere in Windows. It ignores all other keys, and it never connects to the internet. While the cat is hidden, paused or on its island, it watches neither.
 
 ## Build from source
 
@@ -101,7 +109,7 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-The tests compare the cat's movement, animations and drawing with data recorded from the original (`tests/*.json`). A few more are skipped by default because they use the speakers, draw on the screen or only measure speed. For example, this shows a cat for about half a minute and prints how much processor time it takes:
+The tests compare the cat's movement, animations and drawing with data recorded from the original (`tests/*.json`). A few more are skipped by default because they use the speakers, draw on the screen or only measure speed. For example, this shows a cat for about a minute and prints how much processor time it takes:
 
 ```powershell
 cargo test --release -- --ignored --nocapture frame_cost
@@ -114,8 +122,9 @@ cargo test --release -- --ignored --nocapture frame_cost
 | `main.rs`, `tray.rs`, `recorder.rs`, `settings.rs` | The app: icon, menu, hotkey window and settings |
 | `mouse.rs`, `probe.rs`, `games.rs` | What happens in Windows: mouse, files, menus and full-screen apps |
 | `stage.rs`, `cat.rs`, `yarn.rs`, `clips.rs` | How the cat and the yarn behave and move |
+| `island.rs`, `pilot.rs` | The island, and what the cat decides to do there |
 | `rig.rs`, `shape.rs`, `coat.rs`, `patches.rs`, `face.rs`, `effects.rs` | What the cat looks like |
-| `render.rs`, `painter.rs`, `draw.rs`, `window.rs` | Drawing each frame on the screen |
+| `render.rs`, `painter.rs`, `draw.rs`, `window.rs`, `desktop.rs` | Drawing each frame on the screen |
 | `sound.rs` | Sounds |
 
 ## Troubleshooting

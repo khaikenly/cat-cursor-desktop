@@ -7,17 +7,20 @@ mod badge;
 mod cat;
 mod clips;
 mod coat;
+mod desktop;
 mod display;
 mod draw;
 mod effects;
 mod face;
 mod games;
+mod island;
 mod keys;
 mod math;
 mod mouse;
 mod ops;
 mod painter;
 mod patches;
+mod pilot;
 mod pose;
 mod probe;
 mod recorder;
@@ -65,7 +68,11 @@ use windows::{
     core::{BOOL, Error, PCWSTR, Result, w},
 };
 
-use crate::{render::Msg, settings::Store, tray::Command};
+use crate::{
+    render::Msg,
+    settings::{Settings, Store},
+    tray::Command,
+};
 
 const CLASS: PCWSTR = w!("CatNativeWindow");
 /// Sent by a second copy of the app: show the cat
@@ -85,10 +92,14 @@ struct App {
     sound: Sender<sound::Msg>,
     /// The user's choice
     visible: Cell<bool>,
+    /// The cat lives on its island instead of following the mouse
+    home: Cell<bool>,
+    /// The cat is on the screen
+    shown: Cell<bool>,
     games: RefCell<games::Watch>,
     /// The game or full-screen app the cat makes way for
     paused_for: RefCell<Option<String>>,
-    /// The cat is on the screen and watches the mouse
+    /// The cat is on the screen and follows the mouse
     active: Arc<AtomicBool>,
     hooks: RefCell<Option<mouse::Hooks>>,
     hotkey_active: Cell<bool>,
@@ -124,9 +135,29 @@ impl App {
         self.set_visible(!self.visible.get());
     }
 
+    /// Sends the cat to its island or back to the mouse
+    fn set_home(&self, on: bool) {
+        self.home.set(on);
+        let settings = self.store.get();
+        self.tell(Msg::Home(on.then_some((settings.island, settings.island_size))));
+        self.apply();
+    }
+
+    fn change_island(&self, change: impl FnOnce(&mut Settings)) {
+        self.store.change(change);
+        if self.home.get() {
+            self.set_home(true);
+        }
+    }
+
+    /// A hidden cat comes back first
+    fn on_hotkey(&self) {
+        if self.visible.get() { self.set_home(!self.home.get()) } else { self.set_visible(true) }
+    }
+
     /// Brings the cat, the mouse hook and the watch for games in line with
-    /// what the user chose and what's in front. While the cat is hidden or
-    /// paused, nothing hooks the mouse.
+    /// what the user chose and what's in front. While the cat is hidden,
+    /// paused or on its island, nothing hooks the mouse.
     fn apply(&self) {
         if self.visible.get() && self.store.get().pause_in_games {
             unsafe { SetTimer(Some(self.window), GAMES_TIMER, 1000, None) };
@@ -134,10 +165,13 @@ impl App {
             let _ = unsafe { KillTimer(Some(self.window), GAMES_TIMER) };
             self.paused_for.take();
         }
-        let active = self.visible.get() && self.paused_for.borrow().is_none();
+        let shown = self.visible.get() && self.paused_for.borrow().is_none();
+        let active = shown && !self.home.get();
         if self.active.swap(active, Ordering::Relaxed) != active {
             self.hooks.replace(active.then(mouse::Hooks::new));
-            self.tell(Msg::Visible(active));
+        }
+        if self.shown.replace(shown) != shown {
+            self.tell(Msg::Visible(shown));
         }
         self.icon.set_tooltip(&self.tooltip());
     }
@@ -156,7 +190,7 @@ impl App {
             return format!("Cat cursor (paused: {name})");
         }
         match self.store.get().hotkey.filter(|_| self.hotkey_active.get()) {
-            Some(hotkey) => format!("Cat cursor ({} to show/hide)", keys::display(&hotkey)),
+            Some(hotkey) => format!("Cat cursor ({} for the island)", keys::display(&hotkey)),
             None => "Cat cursor".into(),
         }
     }
@@ -207,6 +241,7 @@ impl App {
         let view = tray::View {
             settings: &settings,
             visible: self.visible.get(),
+            home: self.home.get(),
             paused_for: paused_for.as_deref(),
             hotkey_active: self.hotkey_active.get(),
             recording: self.recorder.get().is_some(),
@@ -237,6 +272,16 @@ impl App {
                 self.set_size(self.store.get().next_size(command == Command::Bigger));
             }
             Command::ResetSize => self.set_size(Some(1.0)),
+            Command::Island => {
+                self.set_home(!self.home.get());
+                // Otherwise nothing would seem to happen
+                self.set_visible(true);
+            }
+            Command::IslandCorner(corner) => self.change_island(|s| s.island = corner),
+            Command::IslandBigger | Command::IslandSmaller => self.change_island(|s| {
+                s.island_size = s.next_island_size(command == Command::IslandBigger).unwrap_or(s.island_size);
+            }),
+            Command::ResetIslandSize => self.change_island(|s| s.island_size = 1.0),
             Command::Show => self.toggle(),
             Command::PauseInGames => {
                 self.store.change(|s| s.pause_in_games = !s.pause_in_games);
@@ -296,7 +341,7 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
             _ => {}
         },
         WM_TIMER if w.0 == GAMES_TIMER => with_app(App::check_games),
-        WM_HOTKEY => with_app(App::toggle),
+        WM_HOTKEY => with_app(App::on_hotkey),
         SHOW => with_app(|app| app.set_visible(true)),
         WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => with_app(|app| {
             app.tell(Msg::Displays);
@@ -451,6 +496,8 @@ fn main() -> Result<()> {
             render: render.clone(),
             sound,
             visible: Cell::new(true),
+            home: Cell::new(false),
+            shown: Cell::new(false),
             games: RefCell::default(),
             paused_for: RefCell::default(),
             active: active.clone(),

@@ -10,7 +10,7 @@ use windows::{
             },
             WindowsAndMessaging::{
                 AppendMenuW, CheckMenuRadioItem, CreatePopupMenu, DestroyMenu, GetCursorPos, GetSystemMetrics, HICON,
-                MF_BYCOMMAND, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, SM_MENUDROPALIGNMENT,
+                HMENU, MF_BYCOMMAND, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, SM_MENUDROPALIGNMENT,
                 SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON,
                 TrackPopupMenu, WM_APP,
             },
@@ -19,7 +19,7 @@ use windows::{
     core::{HSTRING, PCWSTR, Result},
 };
 
-use crate::{coat::Fur, keys, settings::Settings};
+use crate::{coat::Fur, island::Corner, keys, settings::Settings};
 
 /// The message that says what the mouse did to the icon
 pub const CLICKED: u32 = WM_APP + 1;
@@ -32,6 +32,11 @@ pub enum Command {
     Bigger,
     Smaller,
     ResetSize,
+    Island,
+    IslandCorner(Corner),
+    IslandBigger,
+    IslandSmaller,
+    ResetIslandSize,
     Show,
     PauseInGames,
     Hotkey,
@@ -49,13 +54,25 @@ enum Mark {
 #[derive(Debug)]
 enum Item {
     Separator,
-    Entry { label: String, enabled: bool, mark: Mark, command: Option<Command> },
+    /// Opens a menu of its own
+    Group {
+        label: &'static str,
+        items: Vec<Item>,
+    },
+    Entry {
+        label: String,
+        enabled: bool,
+        mark: Mark,
+        command: Option<Command>,
+    },
 }
 
 /// What the menu shows
 pub struct View<'a> {
     pub settings: &'a Settings,
     pub visible: bool,
+    /// The cat lives on its island
+    pub home: bool,
     /// The game or full-screen app the cat makes way for
     pub paused_for: Option<&'a str>,
     /// The hotkey works
@@ -73,12 +90,28 @@ fn items(view: &View) -> Vec<Item> {
     let check = |label, on, command| entry(label, true, Mark::Check(on), Some(command));
     let plain = |label: &str, enabled, command| entry(label, enabled, Mark::None, Some(command));
     let hotkey = settings.hotkey.as_deref().map(keys::display);
-    let show = match hotkey.as_ref().filter(|_| view.hotkey_active) {
-        Some(hotkey) => format!("Show cat\t{hotkey}"),
-        None => "Show cat".into(),
+    let island = match hotkey.as_ref().filter(|_| view.hotkey_active) {
+        Some(hotkey) => format!("Cat island\t{hotkey}"),
+        None => "Cat island".into(),
+    };
+    let corner =
+        |label, corner| entry(label, true, Mark::Radio(settings.island == corner), Some(Command::IslandCorner(corner)));
+    let island_settings = Item::Group {
+        label: "Island corner and size",
+        items: vec![
+            corner("Bottom right", Corner::BottomRight),
+            corner("Bottom left", Corner::BottomLeft),
+            corner("Top right", Corner::TopRight),
+            corner("Top left", Corner::TopLeft),
+            Item::Separator,
+            entry(&format!("Island size: {:.0}%", settings.island_size * 100.0), false, Mark::None, None),
+            plain("+  Bigger", settings.next_island_size(true).is_some(), Command::IslandBigger),
+            plain("−  Smaller", settings.next_island_size(false).is_some(), Command::IslandSmaller),
+            plain("Reset size", settings.island_size != 1.0, Command::ResetIslandSize),
+        ],
     };
     let change = match &hotkey {
-        None => "Set show/hide hotkey…".into(),
+        None => "Set island hotkey…".into(),
         Some(hotkey) if view.hotkey_active || view.recording => format!("Change hotkey ({hotkey})…"),
         Some(hotkey) => format!("Change hotkey ({hotkey}, taken by another app)…"),
     };
@@ -97,7 +130,10 @@ fn items(view: &View) -> Vec<Item> {
         plain("−  Smaller", settings.next_size(false).is_some(), Command::Smaller),
         plain("Reset size", settings.size != 1.0, Command::ResetSize),
         Item::Separator,
-        check(&show, view.visible, Command::Show),
+        check(&island, view.home, Command::Island),
+        island_settings,
+        Item::Separator,
+        check("Show cat", view.visible, Command::Show),
     ];
     if let Some(name) = view.paused_for {
         items.push(entry(&format!("Paused while {name} is in front"), false, Mark::None, None));
@@ -117,16 +153,22 @@ fn items(view: &View) -> Vec<Item> {
     items
 }
 
-/// Shows the menu at the mouse until the user picks something or leaves
-pub fn show_menu(window: HWND, view: &View) -> Result<Option<Command>> {
-    let items = items(view);
+/// Makes a menu whose entries have the numbers of their commands in `commands`,
+/// counted from 1
+fn build(items: &[Item], commands: &mut Vec<Option<Command>>) -> Result<HMENU> {
     unsafe {
         let menu = CreatePopupMenu()?;
-        for (i, item) in items.iter().enumerate() {
-            let id = i + 1;
+        for item in items {
             match item {
                 Item::Separator => AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null())?,
-                Item::Entry { label, enabled, mark, .. } => {
+                Item::Group { label, items } => {
+                    // Belongs to `menu` from here on and goes away with it
+                    let inner = build(items, commands)?;
+                    AppendMenuW(menu, MF_POPUP, inner.0 as usize, &HSTRING::from(*label))?;
+                }
+                Item::Entry { label, enabled, mark, command } => {
+                    commands.push(*command);
+                    let id = commands.len();
                     let mut flags = MF_STRING;
                     if !enabled {
                         flags |= MF_GRAYED;
@@ -142,6 +184,15 @@ pub fn show_menu(window: HWND, view: &View) -> Result<Option<Command>> {
                 }
             }
         }
+        Ok(menu)
+    }
+}
+
+/// Shows the menu at the mouse until the user picks something or leaves
+pub fn show_menu(window: HWND, view: &View) -> Result<Option<Command>> {
+    let mut commands = Vec::new();
+    let menu = build(&items(view), &mut commands)?;
+    unsafe {
         let mut p = POINT::default();
         GetCursorPos(&mut p)?;
         // Otherwise the menu doesn't close when the user clicks elsewhere
@@ -150,10 +201,7 @@ pub fn show_menu(window: HWND, view: &View) -> Result<Option<Command>> {
         let flags = TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | side;
         let chosen = TrackPopupMenu(menu, flags, p.x, p.y, None, window, None).0 as usize;
         DestroyMenu(menu)?;
-        Ok(match chosen.checked_sub(1).and_then(|i| items.get(i)) {
-            Some(Item::Entry { command, .. }) => *command,
-            _ => None,
-        })
+        Ok(chosen.checked_sub(1).and_then(|i| commands.get(i).copied()).flatten())
     }
 }
 
@@ -204,6 +252,8 @@ impl Icon {
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::UI::WindowsAndMessaging::GetMenuState;
+
     use super::*;
 
     fn labels(view: &View) -> Vec<(String, bool)> {
@@ -211,17 +261,19 @@ mod tests {
             .into_iter()
             .filter_map(|item| match item {
                 Item::Separator => None,
+                Item::Group { label, .. } => Some((label.into(), true)),
                 Item::Entry { label, enabled, .. } => Some((label, enabled)),
             })
             .collect()
     }
 
     #[test]
-    fn has_the_items_of_the_electron_version_and_the_new_cats() {
+    fn has_the_items_of_the_electron_version_the_new_cats_and_the_island() {
         let settings = Settings { hotkey: Some("Ctrl+Super+C".into()), size: 3.0, ..Default::default() };
         let mut view = View {
             settings: &settings,
             visible: true,
+            home: false,
             paused_for: None,
             hotkey_active: true,
             recording: false,
@@ -241,7 +293,9 @@ mod tests {
             off("+  Bigger"),
             on("−  Smaller"),
             on("Reset size"),
-            on("Show cat\tCtrl+Win+C"),
+            on("Cat island\tCtrl+Win+C"),
+            on("Island corner and size"),
+            on("Show cat"),
             on("Pause in games and full-screen apps"),
             on("Change hotkey (Ctrl+Win+C)…"),
             off("Start with Windows"),
@@ -250,12 +304,38 @@ mod tests {
         assert_eq!(labels(&view), expected);
         view.hotkey_active = false;
         view.paused_for = Some("vlc");
-        assert_eq!(labels(&view)[12], off("Paused while vlc is in front"));
+        assert_eq!(labels(&view)[14], off("Paused while vlc is in front"));
         assert!(labels(&view).contains(&on("Change hotkey (Ctrl+Win+C, taken by another app)…")));
         view.recording = true;
         assert!(labels(&view).contains(&on("Change hotkey (Ctrl+Win+C)…")));
         let settings = Settings::default();
         view.settings = &settings;
-        assert!(labels(&view).contains(&on("Set show/hide hotkey…")) && labels(&view).contains(&off("Reset size")));
+        assert!(labels(&view).contains(&on("Set island hotkey…")) && labels(&view).contains(&off("Reset size")));
+    }
+
+    #[test]
+    fn numbers_every_entry_also_those_of_the_inner_menu() {
+        let settings = Settings { island: Corner::TopRight, ..Default::default() };
+        let view = View {
+            settings: &settings,
+            visible: true,
+            home: true,
+            paused_for: None,
+            hotkey_active: false,
+            recording: false,
+            autostart: None,
+        };
+        let mut commands = Vec::new();
+        let menu = build(&items(&view), &mut commands).unwrap();
+        let at = |command| commands.iter().position(|c| *c == Some(command)).unwrap() as u32 + 1;
+        let checked = |command| {
+            let state = unsafe { GetMenuState(menu, at(command), MF_BYCOMMAND) };
+            state & MF_CHECKED.0 != 0
+        };
+        assert!(checked(Command::Island) && checked(Command::IslandCorner(Corner::TopRight)));
+        assert!(!checked(Command::IslandCorner(Corner::BottomRight)));
+        assert_ne!(at(Command::IslandBigger), at(Command::Bigger));
+        assert_eq!(commands.last(), Some(&Some(Command::Quit)));
+        unsafe { DestroyMenu(menu) }.unwrap();
     }
 }

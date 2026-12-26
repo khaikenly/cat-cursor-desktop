@@ -67,6 +67,10 @@ impl Display {
         Duration::from_secs(1) / rate
     }
 
+    pub fn middle(&self) -> (i32, i32) {
+        (self.x + self.width / 2, self.y + self.height / 2)
+    }
+
     /// Whether a point is on this monitor, taskbar included
     pub fn contains(&self, x: i32, y: i32) -> bool {
         let [left, top, right, bottom] = self.monitor;

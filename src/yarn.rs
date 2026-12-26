@@ -76,6 +76,8 @@ pub struct Yarn {
     /// Where the ball can go
     xs: Range,
     zs: Range,
+    /// Where it can go instead, on the island: middle and radius
+    circle: Option<[f64; 3]>,
 }
 
 impl Yarn {
@@ -100,6 +102,7 @@ impl Yarn {
             turn: [0.8, 0.36, 0.48, -0.6, 0.48, 0.64, 0.0, -0.8, 0.6],
             xs: Range::default(),
             zs: Range::default(),
+            circle: None,
         };
         yarn.set_bounds(width, top, bottom, scale);
         yarn
@@ -112,6 +115,21 @@ impl Yarn {
         self.zs = Range { from: (top + edge * 1.2) / SE, to: (bottom - self.r * 0.6) / SE };
         self.x = self.xs.clamp(self.x);
         self.z = self.zs.clamp(self.z);
+    }
+
+    /// Keeps it on the island, or lets it back on the page
+    pub fn set_circle(&mut self, circle: Option<[f64; 3]>) {
+        self.circle = circle;
+    }
+
+    /// Lets it fall to this place on the floor
+    pub fn drop_at(&mut self, x: f64, z: f64) {
+        let (dx, dz) = (x - self.x, z - self.z);
+        for p in &mut self.tail {
+            *p = (p.0 + dx, p.1 + dz);
+        }
+        (self.x, self.z, self.y) = (x, z, 230.0);
+        (self.vx, self.vz, self.vy) = (0.0, 0.0, 0.0);
     }
 
     pub fn speed(&self) -> f64 {
@@ -177,9 +195,19 @@ impl Yarn {
     }
 
     pub fn step(&mut self, dt: f64, carried: bool) {
-        if !carried {
-            // Back inside after being carried out
-            let k = 1.0 - (-dt / 0.09).exp();
+        // Back inside after being carried out
+        let k = 1.0 - (-dt / 0.09).exp();
+        if let Some([x, z, r]) = self.circle.filter(|_| !carried) {
+            let (dx, dz) = (self.x - x, self.z - z);
+            let away = dx.hypot(dz);
+            let off = away - r;
+            if off > 0.01 {
+                let by = if off < 0.5 { off } else { off * k } / away;
+                self.x -= dx * by;
+                self.z -= dz * by;
+                (self.vx, self.vz) = (0.0, 0.0);
+            }
+        } else if !carried {
             for (at, v, range) in [(&mut self.x, &mut self.vx, self.xs), (&mut self.z, &mut self.vz, self.zs)] {
                 let off = range.clamp(*at) - *at;
                 if off != 0.0 {
@@ -198,10 +226,22 @@ impl Yarn {
             self.z += dz;
             self.roll(dx, dz);
             const BOUNCE: f64 = 0.72;
-            for (at, v, range) in [(&mut self.x, &mut self.vx, self.xs), (&mut self.z, &mut self.vz, self.zs)] {
-                if (*at < range.from && *v < 0.0) || (*at > range.to && *v > 0.0) {
-                    *at = if *v < 0.0 { range.from } else { range.to };
-                    *v *= -BOUNCE;
+            if let Some([x, z, r]) = self.circle {
+                let (dx, dz) = (self.x - x, self.z - z);
+                let away = dx.hypot(dz);
+                if away > r {
+                    let (nx, nz) = (dx / away, dz / away);
+                    (self.x, self.z) = (x + nx * r, z + nz * r);
+                    let out = (self.vx * nx + self.vz * nz).max(0.0) * (1.0 + BOUNCE);
+                    self.vx -= nx * out;
+                    self.vz -= nz * out;
+                }
+            } else {
+                for (at, v, range) in [(&mut self.x, &mut self.vx, self.xs), (&mut self.z, &mut self.vz, self.zs)] {
+                    if (*at < range.from && *v < 0.0) || (*at > range.to && *v > 0.0) {
+                        *at = if *v < 0.0 { range.from } else { range.to };
+                        *v *= -BOUNCE;
+                    }
                 }
             }
         }
@@ -264,9 +304,16 @@ impl Yarn {
             line
         };
         let width = r * 0.135;
-        out.stroke(loose_end(), STICKER, 1.0, width + 5.0);
+        // The loose end lies on the floor, so it isn't there yet when the
+        // ball falls from high up
+        let landed = self.y < r * 3.0;
+        if landed {
+            out.stroke(loose_end(), STICKER, 1.0, width + 5.0);
+        }
         out.fill(ball(r + 3.4), STICKER, 1.0);
-        out.stroke(loose_end(), WOOL, 1.0, width);
+        if landed {
+            out.stroke(loose_end(), WOOL, 1.0, width);
+        }
         out.fill(ball(r), WOOL, 1.0);
 
         out.clip = out.list.last().map(|ball| ball.path.clone());
@@ -331,5 +378,27 @@ mod tests {
                 _ => check(&yarn, &format!("step {i}")),
             }
         }
+    }
+
+    #[test]
+    fn falls_to_the_island_and_stays_on_it() {
+        let mut yarn = Yarn::new(2048.0, 74.0, 992.0, 1.15);
+        yarn.set_circle(Some([400.0, 900.0, 150.0]));
+        yarn.drop_at(420.0, 950.0);
+        let thread = |yarn: &Yarn| yarn.draw().list.iter().filter(|op| op.color == WOOL && op.stroke.is_some()).count();
+        assert_eq!(thread(&yarn), 0);
+        for push in [0.0, 900.0, -1500.0, 700.0] {
+            yarn.push(push, -0.6 * push, 100.0);
+            for _ in 0..400 {
+                yarn.step(1.0 / 75.0, false);
+                assert!((yarn.x - 400.0).hypot(yarn.z - 900.0) <= 150.01);
+            }
+            assert!(yarn.is_still() && thread(&yarn) == 1);
+        }
+        // Back on the page it rolls out of the circle again
+        yarn.set_circle(None);
+        yarn.push(1500.0, 0.0, 0.0);
+        (0..400).for_each(|_| yarn.step(1.0 / 75.0, false));
+        assert!((yarn.x - 400.0).hypot(yarn.z - 900.0) > 200.0);
     }
 }
