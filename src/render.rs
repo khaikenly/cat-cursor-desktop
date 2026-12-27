@@ -23,7 +23,7 @@ use crate::{
     desktop,
     display::{self, Display},
     draw::Place,
-    island::{Corner, Island},
+    island::{Bed, Corner, Island},
     math::smooth,
     mouse::{Event, Kind},
     painter::Painter,
@@ -54,6 +54,8 @@ pub enum Msg {
     /// Fills the bowl on the island
     Feed,
     Daylight(Daylight),
+    /// Where the cat sleeps on the island
+    Bed(Bed),
     /// Another window became the active one, maybe the desktop
     Front,
     /// The cat lives on the island in this corner and of this size, or follows
@@ -200,6 +202,7 @@ pub fn run(messages: &Receiver<Msg>, store: Arc<Store>, sound: Sender<sound::Msg
     let (width, height) = page(&display);
     let mut stage = Stage::new(width, height, settings.size, reduced_motion);
     stage.set_show_yarn(settings.yarn);
+    stage.set_bed(settings.bed);
     stage.volume.level = settings.volume;
     let now = seconds(Instant::now());
     let mouse = display.to_page(x, y);
@@ -316,6 +319,7 @@ impl Renderer {
                 self.daylight = daylight;
                 self.stage.set_light(daylight.now());
             }
+            Msg::Bed(bed) => self.stage.set_bed(bed),
             Msg::Home(Some((corner, size))) => {
                 self.stage.set_light(self.daylight.now());
                 self.stage.go_home(corner, size, pilot::seed(), seconds(Instant::now()));
@@ -483,7 +487,8 @@ impl Renderer {
         // The edges of the page as the cat sees them, for its speech bubble
         let (width, height) = page(display);
         let view = [-cat.x, -cat.y, width - cat.x, height - cat.y].map(|v| v / cat.scale);
-        let ops = self.shaper.draw(&cat.pose, cat.scale, self.fur.coat(), Some(view));
+        let mut ops = self.shaper.draw(&cat.pose, cat.scale, self.fur.coat(), Some(view));
+        self.stage.hide_behind_house(&mut ops, self.shaper.above);
         let shown = layers.cat.show(&ops, Place { x: cat.x * zoom, y: cat.y * zoom, scale: cat.scale * zoom }, display);
         // Shown right after the cat, so that they move together
         if paint_yarn {

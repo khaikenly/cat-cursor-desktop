@@ -12,7 +12,7 @@ use crate::{
     daylight::Light,
     math::smooth,
     ops::{Line, Ops},
-    rig::SE,
+    rig::{CE, SE},
 };
 
 type P = (f64, f64);
@@ -51,6 +51,39 @@ pub enum Corner {
     TopLeft,
 }
 
+/// Where the cat sleeps
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Bed {
+    #[default]
+    Cushion,
+    /// Made of cardboard
+    House,
+}
+
+/// Where the cat looks when it sleeps in the house: out of the door
+pub const IN_HOUSE_YAW: f64 = -0.6;
+
+/// The cardboard house on the floor, in page pixels. The numbers of its shape
+/// are for a cat of 1 pixel per unit.
+#[derive(Clone, Copy)]
+struct House {
+    /// The middle of the doorstep
+    x: f64,
+    z: f64,
+    scale: f64,
+    deep: f64,
+}
+
+impl House {
+    const HALF: f64 = 50.0;
+    const WALL: f64 = 64.0;
+    const TOP: f64 = 98.0;
+    const DOOR: f64 = 35.0;
+    const DOOR_TOP: f64 = 60.0;
+    const DEEP: f64 = 62.0;
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Island {
     /// The middle of its floor
@@ -62,6 +95,7 @@ pub struct Island {
     /// How much is in the bowl, up to `FULL`
     pub food: u32,
     pub light: Light,
+    pub bed: Bed,
 }
 
 impl Island {
@@ -80,7 +114,7 @@ impl Island {
             Corner::TopRight => (right, top),
             Corner::TopLeft => (left, top),
         };
-        Self { x, z: y / SE, r, cat, food: FULL, light: Light::DAY }
+        Self { x, z: y / SE, r, cat, food: FULL, light: Light::DAY, bed: Bed::Cushion }
     }
 
     /// How far from the middle the paws may go. The body is behind them, on
@@ -111,8 +145,79 @@ impl Island {
         (62.0 * self.cat + 10.0).min(self.r * 0.45)
     }
 
-    /// Where the paws go for the body to lie on the cushion
+    /// It stands at the back. A very large cat has to squeeze in.
+    fn house(&self) -> House {
+        let scale = self.cat.min(self.r * 0.0075);
+        let deep = (House::DEEP * scale).min(self.r * 0.34);
+        let x = (0.4 * self.r).min(0.76 * self.r - House::HALF * scale);
+        House { x: self.x + x, z: self.z - 0.62 * self.r + deep, scale, deep }
+    }
+
+    /// Whether the cat's middle is between the walls
+    pub fn is_in_house(&self, (x, z): P) -> bool {
+        let house = self.house();
+        self.bed == Bed::House
+            && (x - house.x).abs() < House::HALF * house.scale
+            && (house.z - house.deep..house.z - 4.0 * house.scale).contains(&z)
+    }
+
+    /// Whether the head of a cat that walks in is under the lintel
+    pub fn enters_house(&self, body: P, mouse: P) -> bool {
+        let house = self.house();
+        let (side, front) = ((body.0 - house.x).abs() / self.cat, (body.1 - house.z) / self.cat);
+        // Later if it comes in at an angle, as its body is still beside the door
+        self.is_in_house(body) && front < -8.0 || self.is_in_house(mouse) && front < 16.0 && side < 24.0
+    }
+
+    /// Whether the tail of a cat that walks out is still under the lintel
+    pub fn leaves_house(&self, body: P) -> bool {
+        self.bed == Bed::House && body.1 < self.house().z + 24.0 * self.cat
+    }
+
+    /// Where the paws come from to walk straight in
+    pub fn before_house(&self) -> P {
+        let house = self.house();
+        self.for_paws((house.x, house.z + 76.0 * self.cat))
+    }
+
+    /// As far as the paws go in before the cat turns round
+    pub fn in_house(&self) -> P {
+        let house = self.house();
+        (house.x, house.z - 0.85 * house.deep)
+    }
+
+    /// Round things on the floor that nothing goes through: middle and radius.
+    /// The house takes up the room behind it too, where nobody would see the
+    /// yarn.
+    pub fn things(&self) -> Vec<[f64; 3]> {
+        let (x, z) = self.bowl();
+        let mut out = vec![[x, z, self.bowl_size().0]];
+        if self.bed == Bed::House {
+            let house = self.house();
+            let back = self.z - 0.92 * self.r;
+            out.push([house.x, (house.z + back) / 2.0, ((house.z - back) / 2.0).max(House::HALF * house.scale)]);
+        }
+        out
+    }
+
+    /// What the house hides of a cat inside it: everything above the doorstep
+    /// that isn't in the door. In the cat's units around its feet on the page.
+    pub fn hides(&self, (x, y): P, cat: f64) -> Line {
+        let house = self.house();
+        let step = ((house.x - x) / cat, (house.z * SE - y) / cat);
+        let mut line = Line::default();
+        line.polygon([(-900.0, step.1), (-900.0, -900.0), (900.0, -900.0), (900.0, step.1)]);
+        door(&mut line, step, house.scale / cat, 0.0);
+        line
+    }
+
+    /// Where the paws go for the body to lie on the cushion or in the house
     pub fn bed(&self) -> P {
+        if self.bed == Bed::House {
+            let (house, reach) = (self.house(), REACH * self.cat);
+            let (s, c) = IN_HOUSE_YAW.sin_cos();
+            return (house.x + reach * s, house.z - 0.5 * house.deep + reach * c);
+        }
         let (x, z) = self.cushion();
         self.for_paws((x - 30.0 * self.cat, z + 26.0 * self.cat))
     }
@@ -170,22 +275,27 @@ impl Island {
         self.for_paws((x - back * s, z - back * c))
     }
 
-    /// How far a standing cat's feet are from the bowl, in cat units; below 0
-    /// when they're in it. It looks from its middle to `mouse`.
-    pub fn off_bowl(&self, body: P, mouse: P) -> f64 {
+    /// How far a standing cat's feet are from the bowl and the house, in cat
+    /// units; below 0 when they're in one. It looks from its middle to
+    /// `mouse`. A cat that `visits` the house may walk into it.
+    pub fn clear(&self, body: P, mouse: P, visits: bool) -> f64 {
         let (dx, dz) = (mouse.0 - body.0, mouse.1 - body.1);
         let long = dx.hypot(dz).max(1e-6);
         let (dx, dz) = (dx / long, dz / long);
-        let (bowl, feet) = (self.bowl(), FEET * self.cat);
-        let (x, z) = (bowl.0 - body.0, bowl.1 - body.1);
-        let along = (x * dx + z * dz).clamp(-feet, feet);
-        ((x - along * dx).hypot(z - along * dz) - self.bowl_size().0) / self.cat - FOOT
+        let feet = FEET * self.cat;
+        let off = |[x, z, r]: [f64; 3]| {
+            let (x, z) = (x - body.0, z - body.1);
+            let along = (x * dx + z * dz).clamp(-feet, feet);
+            ((x - along * dx).hypot(z - along * dz) - r) / self.cat - FOOT
+        };
+        let count = if visits { 1 } else { 2 };
+        self.things().into_iter().take(count).map(off).fold(f64::MAX, f64::min)
     }
 
     /// The same for a cat that has walked there and looks at the viewer
-    pub fn rests_off_bowl(&self, mouse: P) -> f64 {
+    pub fn rests_clear(&self, mouse: P, visits: bool) -> f64 {
         let reach = REACH * self.cat;
-        let off = |yaw: f64| self.off_bowl((mouse.0 - reach * yaw.sin(), mouse.1 - reach * yaw.cos()), mouse);
+        let off = |yaw: f64| self.clear((mouse.0 - reach * yaw.sin(), mouse.1 - reach * yaw.cos()), mouse, visits);
         [-1.35, -0.93, -0.5].map(off).into_iter().fold(f64::MAX, f64::min)
     }
 
@@ -193,10 +303,16 @@ impl Island {
     pub fn draw(&self) -> (Ops, f64) {
         let unit = self.r / DRAWN;
         let on_floor = |(x, z): P| ((x - self.x) / unit, (z - self.z) / unit * SE);
-        let cushion = (on_floor(self.cushion()), self.cushion_radius() / unit);
+        let bed = match self.bed {
+            Bed::Cushion => Furniture::Cushion(on_floor(self.cushion()), self.cushion_radius() / unit),
+            Bed::House => {
+                let House { x, z, scale, deep } = self.house();
+                Furniture::House(on_floor((x, z)), scale / unit, deep / unit * SE)
+            }
+        };
         let board = (on_floor(self.board()), self.board_size() / unit);
         let bowl = (on_floor(self.bowl()), self.bowl_size().0 / unit);
-        (draw(cushion, board, bowl, self.food, self.light), unit)
+        (draw(&bed, board, bowl, self.food, self.light), unit)
     }
 }
 
@@ -225,6 +341,10 @@ const BOWL_INSIDE: u32 = 0x4C82A3;
 pub const KIBBLE: u32 = 0xA8683A;
 const KIBBLE_LIGHT: u32 = 0xC98A55;
 const KIBBLE_DARK: u32 = 0x7F4B28;
+const INDOORS: u32 = 0x7A5638;
+const INDOORS_FLOOR: u32 = 0x9A7048;
+const TAPE: u32 = 0xF0DDB4;
+const INK: u32 = 0x8A5A3C;
 const METAL: u32 = 0x5B5A66;
 const GLASS: u32 = 0xE9E4D2;
 const GLOW: u32 = 0xFFCE6B;
@@ -462,19 +582,173 @@ fn draw_bowl(out: &mut Ops, (x, y): P, r: f64, food: u32) {
     }
 }
 
-fn draw(
-    (cushion, cushion_radius): (P, f64),
-    (board, board_size): (P, f64),
-    (bowl, bowl_radius): (P, f64),
-    food: u32,
-    light: Light,
-) -> Ops {
+/// The bed in the drawing's units
+enum Furniture {
+    /// Its middle and radius
+    Cushion(P, f64),
+    /// The middle of the doorstep, the scale, and how much higher the back is
+    /// on the page
+    House(P, f64, f64),
+}
+
+fn draw_cushion(out: &mut Ops, (x, y): P, r: f64) {
+    let tall = r * SE;
+    let thick = r * 0.13;
+    out.fill(ellipse((x + r * 0.05, y + thick), r * 1.09, tall * 1.13), 0, 0.13);
+    out.fill(ellipse((x, y + thick * 0.6), r, tall), CUSHION_DARK, 1.0);
+    out.fill(ellipse((x, y - thick * 0.4), r, tall), CUSHION, 1.0);
+    out.fill(ellipse((x, y - thick * 0.2), r * 0.77, tall * 0.74), CUSHION_LIGHT, 1.0);
+}
+
+/// The doorway, cut out of the cardboard; `grow` makes it wider
+fn door(line: &mut Line, (x, y): P, scale: f64, grow: f64) {
+    let (wide, top) = (House::DOOR + grow, House::DOOR_TOP + grow);
+    let at = |along: f64, up: f64| (x + along * scale, y - up * scale * CE);
+    let start = at(-wide, 0.0);
+    line.move_to(start.0, start.1);
+    let side = at(-wide, top * 0.55);
+    line.line_to(side.0, side.1);
+    line.cubic_to(at(-wide, top * 0.86), at(-wide * 0.62, top), at(0.0, top));
+    line.cubic_to(at(wide * 0.62, top), at(wide, top * 0.86), at(wide, top * 0.55));
+    let end = at(wide, 0.0);
+    line.line_to(end.0, end.1);
+    line.close();
+}
+
+/// The front wall and the roof behind it, from the outside
+fn house_outline((x, y): P, scale: f64, back: f64) -> Line {
+    let at = |along: f64, up: f64, back: f64| (x + along * scale, y - up * scale * CE - back);
+    let (half, eave) = (House::HALF, House::HALF + 7.0);
+    let slope = (House::TOP - House::WALL) / House::HALF;
+    let low = House::WALL - 7.0 * slope;
+    let mut line = Line::default();
+    line.polygon([
+        at(-half, 0.0, 0.0),
+        at(-half, low, 0.0),
+        at(-eave, low, 0.0),
+        at(-eave, low, back),
+        at(0.0, House::TOP, back),
+        at(eave, low, back),
+        at(eave, low, 0.0),
+        at(half, low, 0.0),
+        at(half, 0.0, 0.0),
+    ]);
+    line
+}
+
+/// `back` is how much higher the back is on the page
+fn draw_house(out: &mut Ops, (x, y): P, scale: f64, back: f64) {
+    let at = |along: f64, up: f64, back: f64| (x + along * scale, y - up * scale * CE - back);
+    let shape = |points: &[P]| {
+        let mut line = Line::default();
+        line.polygon(points.iter().copied());
+        line
+    };
+    let (half, wall, top) = (House::HALF, House::WALL, House::TOP);
+    let slope = (top - wall) / half;
+    let (eave, low) = (half + 7.0, wall - 7.0 * slope);
+    // Its shadow on the grass, to the right
+    out.fill(
+        shape(&[at(-half, -3.0, 0.0), at(half + 5.0, -3.0, 0.0), at(half + 17.0, 0.0, back), at(-half, 0.0, back)]),
+        0,
+        0.14,
+    );
+
+    // Front wall, with the inner layer of the cardboard at the edge of the door
+    out.fill(
+        shape(&[at(-half, 0.0, 0.0), at(-half, wall, 0.0), at(0.0, top, 0.0), at(half, wall, 0.0), at(half, 0.0, 0.0)]),
+        CARD,
+        1.0,
+    );
+    // It gets darker towards the corner that's away from the light
+    out.fill(
+        shape(&[at(half - 7.0, 0.0, 0.0), at(half - 7.0, wall + 4.0, 0.0), at(half, wall, 0.0), at(half, 0.0, 0.0)]),
+        CARD_DARK,
+        0.35,
+    );
+    let doorway = |grow: f64| {
+        let mut line = Line::default();
+        door(&mut line, (x, y), scale, grow);
+        line
+    };
+    out.fill(doorway(3.2), CARD_DARK, 0.55);
+    out.fill(doorway(2.2), CARD_LIGHT, 1.0);
+
+    // Inside: the back wall, the floor and something soft
+    out.fill(doorway(0.0), INDOORS, 1.0);
+    out.clip = out.list.last().map(|op| op.path.clone());
+    out.fill(
+        shape(&[at(-half, 0.0, 0.0), at(-half, 0.0, back), at(half, 0.0, back), at(half, 0.0, 0.0)]),
+        INDOORS_FLOOR,
+        1.0,
+    );
+    let (wide, soft) = (43.0 * scale, back * 0.52);
+    out.fill(ellipse(at(0.0, 1.0, back * 0.46), wide, soft), CUSHION_DARK, 1.0);
+    out.fill(ellipse(at(0.0, 3.5, back * 0.46), wide * 0.96, soft * 0.9), CUSHION, 1.0);
+    // The roof keeps the light out
+    out.fill(shape(&[at(-half, 34.0, 0.0), at(-half, top, 0.0), at(half, top, 0.0), at(half, 48.0, 0.0)]), 0, 0.16);
+    out.clip = None;
+
+    // Roof: two flaps that go back, with the cut edge of the cardboard in front
+    for (side, color) in [(-1.0, CARD_INSIDE), (1.0, CARD_DARK)] {
+        out.fill(
+            shape(&[at(side * eave, low, 0.0), at(0.0, top, 0.0), at(0.0, top, back), at(side * eave, low, back)]),
+            color,
+            1.0,
+        );
+        out.stroke(between(at(side * eave, low, 0.0), at(0.0, top, 0.0)), CARD_LIGHT, 1.0, 3.4 * scale);
+    }
+    for i in 1..14 {
+        // The waves inside the cardboard
+        let along = f64::from(i) / 14.0;
+        for side in [-1.0, 1.0] {
+            let (a, up) = (side * eave * along, top - (top - low) * along);
+            out.stroke(between(at(a - 1.0, up - 0.9, 0.0), at(a + 1.0, up + 0.9, 0.0)), CARD_DARK, 0.8, 0.8 * scale);
+        }
+    }
+    // Tape holds the flaps together
+    let tape = 9.0;
+    for side in [-1.0, 1.0] {
+        let end = (side * tape, top - tape * slope);
+        out.fill(
+            shape(&[at(0.0, top, 1.0), at(end.0, end.1, 1.0), at(end.0, end.1, back), at(0.0, top, back)]),
+            TAPE,
+            0.9,
+        );
+    }
+
+    // A paw above the door, and arrows as on a box
+    let paw = |out: &mut Ops, along: f64, up: f64, size: f64| {
+        let toe = |dx: f64, dy: f64, r: f64| {
+            let (x, y) = at(along + dx * size, up + dy * size, 0.0);
+            ellipse((x, y), r * size * scale, r * size * scale * 1.15)
+        };
+        for (dx, dy) in [(-0.95, 0.35), (-0.36, 0.95), (0.36, 0.95), (0.95, 0.35)] {
+            out.fill(toe(dx, dy, 0.31), INK, 0.75);
+        }
+        let (x, y) = at(along, up - 0.25 * size, 0.0);
+        out.fill(ellipse((x, y), 0.68 * size * scale, 0.56 * size * scale), INK, 0.75);
+    };
+    paw(out, 0.0, 74.0, 6.6);
+    for along in [40.0, 45.5] {
+        let (from, to) = (at(along, 8.0, 0.0), at(along, 18.0, 0.0));
+        out.stroke(between(from, to), INK, 0.65, 1.5 * scale);
+        let mut tip = Line::default();
+        tip.points([at(along - 2.0, 15.0, 0.0), to, at(along + 2.0, 15.0, 0.0)]);
+        out.stroke(tip, INK, 0.65, 1.5 * scale);
+    }
+}
+
+fn draw(bed: &Furniture, (board, board_size): (P, f64), (bowl, bowl_radius): (P, f64), food: u32, light: Light) -> Ops {
     let mut out = Ops::default();
 
     // The same light rim as the cat and the yarn have
     const RIM: f64 = 9.0;
     for line in [curve(&UNDERSIDE), curve(&fringe()), curve(&floor()), trunk(), crown(0.0, (0.0, 0.0)), lantern()] {
         out.stroke(line, STICKER, 1.0, RIM);
+    }
+    if let Furniture::House(at, scale, back) = *bed {
+        out.stroke(house_outline(at, scale, back), STICKER, 1.0, RIM);
     }
     let rim = out.list.len();
 
@@ -510,7 +784,13 @@ fn draw(
     out.clip = None;
     let hidden = |p: P| {
         let away = |from: P| (p.0 - from.0).hypot((p.1 - from.1) / SE);
-        away(cushion) < cushion_radius + 12.0 || away(board) < board_size + 14.0 || away(bowl) < bowl_radius + 14.0
+        let in_bed = match *bed {
+            Furniture::Cushion(at, r) => away(at) < r + 12.0,
+            Furniture::House((x, y), scale, back) => {
+                (p.0 - x).abs() < House::HALF * scale + 8.0 && (y - back - 60.0..y + 8.0).contains(&p.1)
+            }
+        };
+        in_bed || away(board) < board_size + 14.0 || away(bowl) < bowl_radius + 14.0
     };
     for (x, y) in TUFTS.into_iter().filter(|p| !hidden(*p)) {
         for lean in [-4.5, 0.0, 4.5_f64] {
@@ -526,17 +806,11 @@ fn draw(
     }
 
     let ground = out.list.len();
+    match *bed {
+        Furniture::Cushion(at, r) => draw_cushion(&mut out, at, r),
+        Furniture::House(at, scale, back) => draw_house(&mut out, at, scale, back),
+    }
     draw_board(&mut out, board, board_size);
-
-    // Cushion
-    let (x, y) = cushion;
-    let r = cushion_radius;
-    let tall = r * SE;
-    let thick = r * 0.13;
-    out.fill(ellipse((x + r * 0.05, y + thick), r * 1.09, tall * 1.13), 0, 0.13);
-    out.fill(ellipse((x, y + thick * 0.6), r, tall), CUSHION_DARK, 1.0);
-    out.fill(ellipse((x, y - thick * 0.4), r, tall), CUSHION, 1.0);
-    out.fill(ellipse((x, y - thick * 0.2), r * 0.77, tall * 0.74), CUSHION_LIGHT, 1.0);
 
     // Tree
     let (x, y) = TREE;
@@ -586,6 +860,7 @@ mod tests {
                     let mut island = Island::new(page, [0.6, 1.0, 2.0][i % 3], size, 1.16 * size, corner);
                     // The lantern's light needs room too
                     island.light = Light::NIGHT;
+                    island.bed = [Bed::Cushion, Bed::House][i % 2];
                     let (ops, unit) = island.draw();
                     let place = Place { x: island.x, y: island.z * SE, scale: unit };
                     let [l, t, r, b] = bounds(&ops.list, place).unwrap();
@@ -603,6 +878,31 @@ mod tests {
         assert!((wide(1.0, 0.6) - 346.4).abs() < 1.0);
         assert!(wide(1.0, 1.0) > 400.0 && wide(1.0, 0.4) < 300.0);
         assert!(wide(0.6, 0.6) < 210.0 && wide(1.3, 0.6) > 440.0);
+    }
+
+    #[test]
+    fn the_house_stands_on_the_floor_and_has_room_for_the_cat() {
+        for size in crate::settings::SIZES {
+            for land in [0.6, 1.0, 2.0] {
+                let cat = 1.16 * size;
+                let mut island = Island::new((2048.0, 1104.0), land, size, cat, Corner::BottomRight);
+                let (bed, front) = (island.bed(), island.before_house());
+                assert!(!island.is_in_house(bed) && !island.is_in_house(island.in_house()));
+                assert_eq!(island.things().len(), 1);
+                island.bed = Bed::House;
+                assert_ne!(island.bed(), bed);
+                let House { x, z, scale, deep } = island.house();
+                let away = |x: f64, z: f64| (x - island.x).hypot(z - island.z) / island.r;
+                assert!(away(x + House::HALF * scale, z - deep) < 1.02, "{size} {land}");
+                let (s, c) = IN_HOUSE_YAW.sin_cos();
+                let body = (island.bed().0 - REACH * cat * s, island.bed().1 - REACH * cat * c);
+                assert!(island.is_in_house(body) && island.enters_house(body, island.bed()), "{size} {land}");
+                assert!(!island.is_in_house(front) && !island.leaves_house(front), "{size} {land}");
+                // The bowl is beside it
+                let (bowl, r) = (island.bowl(), island.bowl_size().0);
+                assert!(bowl.0 + r < x - House::HALF * scale || bowl.1 - r > z, "{size} {land}");
+            }
+        }
     }
 
     #[test]

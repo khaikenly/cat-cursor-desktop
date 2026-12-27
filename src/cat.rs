@@ -696,6 +696,11 @@ impl Cat {
         self.meal.on = on;
     }
 
+    /// Turns until it looks this way, with its paws where they are
+    pub fn face(&mut self, yaw: f64) {
+        self.turn = Some(Turn { to: yaw, speed: 120.0 / REACH });
+    }
+
     /// The point it follows, in page pixels
     pub fn mouse(&self) -> (f64, f64) {
         (self.mouse.x, self.mouse.y)

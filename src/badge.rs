@@ -57,7 +57,7 @@ impl Badge {
         out.fill(pill, 0x050505, 0.8 * alpha);
         if let Some(text) = &self.text {
             let path = text.clone().into();
-            out.list.push(Op { path, color: 0xF6F6F3, alpha, stroke: None, on_floor: false, clip: None });
+            out.list.push(Op { path, color: 0xF6F6F3, alpha, stroke: None, on_floor: false, clip: None, erase: false });
         }
         out
     }

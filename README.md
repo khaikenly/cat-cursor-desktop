@@ -40,6 +40,7 @@ Click the icon to show or hide the cat. Right-click it for the menu:
 | Feed the cat | Fills the bowl on the island and calls the cat to it |
 | Island corner and size | Chooses the corner of the screen for the island and makes it bigger or smaller |
 | Day and night | Makes day and night on the island follow the clock, or keeps it always day or always night |
+| Cat bed | Chooses where the cat sleeps on the island: on a cushion or in a cardboard house |
 | Show cat | Shows or hides the cat |
 | Pause in games and full-screen apps | Hides the cat while one is in front |
 | Set island hotkey… | Records a key combination that sends the cat to its island and back |
@@ -55,7 +56,7 @@ Things to try:
 
 ### The island
 
-Press the hotkey, or choose **Cat island** in the menu, and the cat runs to a small island in a corner of the desktop. There it lives on its own: it strolls, hunts and carries the yarn, sits, naps on its cushion, sharpens its claws on the scratching board, eats from its bowl and sometimes rolls about. What it does next is random, and the more it plays, the sooner it gets sleepy. Press the hotkey again to call it back to the mouse.
+Press the hotkey, or choose **Cat island** in the menu, and the cat runs to a small island in a corner of the desktop. There it lives on its own: it strolls, hunts and carries the yarn, sits, naps on its cushion or in a cardboard house, sharpens its claws on the scratching board, eats from its bowl and sometimes rolls about. What it does next is random, and the more it plays, the sooner it gets sleepy. Press the hotkey again to call it back to the mouse.
 
 A full bowl lasts for about four meals. When it's empty, the cat sits down in front of it and meows. Choose **Feed the cat** in the menu to fill it.
 

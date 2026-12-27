@@ -133,6 +133,9 @@ pub struct Shaper {
     sharp: Vec<f32>,
     scratch: Vec<f32>,
     links: Vec<i32>,
+    /// How many of the last drawing's commands are the cat itself. Those after
+    /// it are above it, like its speech bubble.
+    pub above: usize,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -175,6 +178,7 @@ impl Default for Shaper {
             sharp: Vec::new(),
             scratch: Vec::new(),
             links: Vec::new(),
+            above: 0,
         }
     }
 }
@@ -216,6 +220,7 @@ impl Shaper {
         }
         face::draw(&mut out, self, &s, pose, coat, scale, fine);
         self.rim(&mut out, &s, scale, coat.rim);
+        self.above = out.list.len();
         effects::draw(&mut out, &s, pose, Layer::InFront, view);
         out.list
     }

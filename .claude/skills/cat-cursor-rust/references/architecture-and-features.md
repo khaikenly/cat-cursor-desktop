@@ -98,9 +98,9 @@ board sends `Event::Scratch` instead of `Event::Hit`: bits of card fly instead o
 again just when that changes. `clips::eat` is laid over the standing pose, like the meow,
 so the recorded clips stay as they are. Without food the cat sits down and meows. The
 cat eats from `Island::at_bowl`, beside the bowl: its feet stay on the grass and only
-the head is over the food. Elsewhere the pilot goes round the bowl (`walks_off_bowl`,
-`beside_yarn`, `round_bowl`), and a test keeps the feet out of it 97% of the time. The
-yarn rolls away from the bowl (`Yarn::leave_bowl`). A new island has a full bowl.
+the head is over the food. Elsewhere the pilot goes round the bowl (`walks_clear`,
+`beside_yarn`, `round_things`), and a test keeps the feet out of it 97% of the time. The
+yarn rolls away from the bowl (`Yarn::leave_things`). A new island has a full bowl.
 
 **Day and night.** `Daylight::now` turns the local time into a `Light`: `dusk` and
 `dark`, both from 0 to 1. It's part of `Island`, so the island is painted again only
@@ -110,6 +110,17 @@ drawing, and leaves what's near the lantern bright. Give a new thing on the isla
 daytime colours and draw it before `shine`. The cat and the yarn keep their colours, so
 that a black cat stays easy to see. `Pilot::choose` weighs naps and play by the light.
 Nothing on the island may flicker or twinkle: that would paint it every frame.
+
+**Beds.** `settings.bed` is a cushion or a cardboard house, both drawn as part of the
+island. The cat is on a layer above the island, so while `Stage::indoors` is true,
+`hide_behind_house` takes away what the walls and the roof hide: one `Op` with `erase`,
+the whole house with the door left out. That needs no extra window and no change in the
+order of the windows, so prefer it for anything else the cat goes behind. The op goes in
+at `Shaper::above`, so speech and "zzz" stay on top. For a nap the pilot walks to
+`before_house`, in to `in_house`, back to `bed` and turns to `IN_HOUSE_YAW`; after it,
+`plan` leads out through the door first. `Island::things` lists what the cat walks round
+and the yarn bounces off. The space behind the house belongs to it, because the yarn's
+layer isn't cut.
 
 ## Add a setting
 

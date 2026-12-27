@@ -78,8 +78,8 @@ pub struct Yarn {
     zs: Range,
     /// Where it can go instead, on the island: middle and radius
     circle: Option<[f64; 3]>,
-    /// Something round on the floor it rolls away from: middle and radius
-    bowl: Option<[f64; 3]>,
+    /// Round things on the floor it rolls away from: middle and radius
+    things: Vec<[f64; 3]>,
 }
 
 impl Yarn {
@@ -105,7 +105,7 @@ impl Yarn {
             xs: Range::default(),
             zs: Range::default(),
             circle: None,
-            bowl: None,
+            things: Vec::new(),
         };
         yarn.set_bounds(width, top, bottom, scale);
         yarn
@@ -125,13 +125,20 @@ impl Yarn {
         self.circle = circle;
     }
 
-    pub fn set_bowl(&mut self, bowl: Option<[f64; 3]>) {
-        self.bowl = bowl;
+    pub fn set_things(&mut self, things: Vec<[f64; 3]>) {
+        self.things = things;
     }
 
-    /// Bounces off the bowl, or rolls down from it
-    fn leave_bowl(&mut self) {
-        let Some([x, z, r]) = self.bowl.filter(|_| self.y < self.r * 0.5) else { return };
+    /// Bounces off what stands on the island, or rolls down from it
+    fn leave_things(&mut self) {
+        if self.y < self.r * 0.5 {
+            for i in 0..self.things.len() {
+                self.leave(self.things[i]);
+            }
+        }
+    }
+
+    fn leave(&mut self, [x, z, r]: [f64; 3]) {
         let (dx, dz) = (self.x - x, self.z - z);
         let (away, reach) = (dx.hypot(dz), r + self.r * 0.75);
         if away >= reach {
@@ -229,7 +236,7 @@ impl Yarn {
 
     pub fn step(&mut self, dt: f64, carried: bool) {
         if !carried {
-            self.leave_bowl();
+            self.leave_things();
         }
         // Back inside after being carried out
         let k = 1.0 - (-dt / 0.09).exp();

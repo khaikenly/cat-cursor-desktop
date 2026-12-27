@@ -8,10 +8,10 @@ use crate::{
     cat::{Cat, Placed, Side, State},
     clips::Clip,
     daylight::Light,
-    island::{CARD_LIGHT, Corner, FULL, Island, KIBBLE},
+    island::{Bed, CARD_LIGHT, Corner, FULL, Island, KIBBLE},
     math::{mix, smooth},
     mouse::Button,
-    ops::{Line, Ops},
+    ops::{Line, Op, Ops},
     pilot::{Do, Pilot, Seen},
     pose::ROOT_YAW,
     rig::{CE, SE},
@@ -33,6 +33,15 @@ const ISLAND_SECONDS: f64 = 0.35;
 const SCRAP_SECONDS: f64 = 0.9;
 /// How long the light takes to change when the user wants another
 const LIGHT_SECONDS: f64 = 1.2;
+/// How far around the yarn a paw still hits it. The yarn is small, so all of
+/// these reach well past what's drawn.
+const SWAT_REACH: f64 = 40.0;
+/// and the walking cat pushes it
+const PUSH_REACH: f64 = 6.0;
+/// and the mouse takes hold of it
+const GRAB_REACH: f64 = 24.0;
+/// The same for its thread
+const THREAD_REACH: f64 = 16.0;
 /// Bites in a full bowl, enough for about four meals
 const BITES: u32 = 48;
 /// Kibbles that fall when the user fills it, and the time between them
@@ -169,6 +178,11 @@ pub struct Stage {
     island_shown: f64,
     corner: Corner,
     island_size: f64,
+    bed: Bed,
+    /// The cat goes into its cardboard house or sleeps there
+    visiting: bool,
+    /// The walls are in front of the cat
+    indoors: bool,
     /// Changes slowly to the light it should be
     light: Light,
     light_goal: Light,
@@ -213,6 +227,9 @@ impl Stage {
             island_shown: 0.0,
             corner: Corner::default(),
             island_size: 1.0,
+            bed: Bed::default(),
+            visiting: false,
+            indoors: false,
             light: Light::DAY,
             light_goal: Light::DAY,
             food: BITES,
@@ -324,7 +341,8 @@ impl Stage {
         if self.pilot.take().is_some() {
             self.cat.keep_awake(false);
             self.yarn.set_circle(None);
-            self.yarn.set_bowl(None);
+            self.yarn.set_things(Vec::new());
+            (self.visiting, self.indoors) = (false, false);
             self.to_pour = 0;
             self.kibbles.clear();
             self.cat_before = None;
@@ -337,15 +355,15 @@ impl Stage {
             return;
         }
         self.let_go();
+        self.visiting = false;
         let page = (self.width, self.height);
         let mut island = Island::new(page, self.island_size, self.size, self.cat_scale(), self.corner);
-        (island.food, island.light) = (heap(self.food), self.light);
+        (island.food, island.light, island.bed) = (heap(self.food), self.light, self.bed);
         if new && self.island.as_ref() != Some(&island) {
             self.island_shown = 0.0;
         }
         self.yarn.set_circle(Some(island.for_yarn(self.yarn.r)));
-        let (x, z) = island.bowl();
-        self.yarn.set_bowl(Some([x, z, island.bowl_size().0]));
+        self.yarn.set_things(island.things());
         if new {
             self.yarn.drop_at(island.x + 0.15 * island.r, island.z + 0.4 * island.r);
         }
@@ -353,6 +371,14 @@ impl Stage {
             pilot.arrive(&island);
         }
         self.island = Some(island);
+    }
+
+    /// What the cat sleeps on, or in. The cat gets up when it changes.
+    pub fn set_bed(&mut self, bed: Bed) {
+        if self.bed != bed {
+            self.bed = bed;
+            self.place_island(false);
+        }
     }
 
     /// Day or night on the island
@@ -455,6 +481,8 @@ impl Stage {
             Do::Meow(loud) => self.meow(loud),
             Do::KeepAwake(on) => self.cat.keep_awake(on),
             Do::Eat(on) => self.cat.eat(on),
+            Do::Face(yaw) => self.cat.face(yaw),
+            Do::Visit(on) => self.visiting = on,
             Do::Bite if self.food > 0 => {
                 self.food -= 1;
                 self.events.push(Event::Crunch);
@@ -564,8 +592,8 @@ impl Stage {
         self.show_yarn
             // Rolling yarn is easier to catch
             && ((self.yarn.speed() > 25.0 && away < self.yarn.r + 130.0)
-                || away < self.yarn.r + 14.0
-                || self.yarn.tail.iter().any(|t| (x - t.0).hypot(y - t.1 * SE) < 12.0))
+                || away < self.yarn.r + GRAB_REACH
+                || self.yarn.tail.iter().any(|t| (x - t.0).hypot(y - t.1 * SE) < THREAD_REACH))
     }
 
     fn take_yarn(&mut self) {
@@ -638,6 +666,15 @@ impl Stage {
             self.dot = 0.0;
         }
         self.volume.update(dt, now);
+        self.indoors = self.island.as_ref().is_some_and(|island| {
+            let at = (placed.x, placed.y / SE);
+            let mouse = (placed.mouse.0, placed.mouse.1 / SE);
+            if self.visiting {
+                self.indoors || island.enters_house(at, mouse)
+            } else {
+                self.indoors && island.leaves_house(at)
+            }
+        });
         self.placed = Some(placed);
         std::mem::take(&mut self.events)
     }
@@ -698,7 +735,7 @@ impl Stage {
         let ball = &mut self.yarn;
         let (dx, dz) = (ball.x - x, ball.z - y / SE);
         let away = dx.hypot(dz);
-        if away > ball.r + 26.0 * scale {
+        if away > ball.r + SWAT_REACH * scale {
             return;
         }
         let aside = match side {
@@ -755,7 +792,7 @@ impl Stage {
             return pilot.is_careful();
         }
         let center = self.yarn.center();
-        self.mouse.is_some_and(|(x, y)| (x - center.0).hypot(y - center.1) < self.yarn.r + 34.0)
+        self.mouse.is_some_and(|(x, y)| (x - center.0).hypot(y - center.1) < self.yarn.r + GRAB_REACH + 20.0)
     }
 
     /// The walking cat pushes the yarn out of its way
@@ -771,7 +808,7 @@ impl Stage {
         let (dx, dz) = (ball.x - here.0 - s * 6.0 * cat.scale, ball.z - here.1 - c * 6.0 * cat.scale);
         let away = dx.hypot(dz);
         let away = if away == 0.0 { 1.0 } else { away };
-        let reach = 13.0 * cat.scale + ball.r;
+        let reach = 13.0 * cat.scale + ball.r + PUSH_REACH;
         if away >= reach {
             return;
         }
@@ -803,6 +840,16 @@ impl Stage {
     }
 
     // What to show
+
+    /// Takes away the parts of the cat that the walls and the roof hide while
+    /// it's in its house. `body` is how many of the commands draw its body.
+    pub fn hide_behind_house(&self, ops: &mut Vec<Op>, body: usize) {
+        if let (true, Some(cat), Some(island)) = (self.indoors, &self.placed, &self.island) {
+            let mut wall = Ops::default();
+            wall.erase(island.hides((cat.x, cat.y), cat.scale));
+            ops.splice(body..body, wall.list);
+        }
+    }
 
     pub fn yarn_in_front(&self) -> bool {
         // Yarn that isn't shown mustn't change the order of the windows
@@ -868,7 +915,7 @@ fn top(small: bool) -> f64 {
 }
 
 fn yarn_scale(small: bool) -> f64 {
-    if small { 1.2 } else { 1.15 }
+    if small { 1.0 } else { 0.97 }
 }
 
 #[cfg(test)]
@@ -1017,13 +1064,35 @@ mod tests {
         let mut play = Play::ready(600.0, 600.0);
         let ball = play.stage.yarn.center();
         // Just outside the part that would start a drag
-        let at = (ball.0 - 38.0, ball.1 + 10.0);
+        let at = (ball.0 - 42.0, ball.1 + 10.0);
+        assert!(!play.stage.is_on_yarn(at.0, at.1) && play.stage.is_on_yarn(ball.0 - 36.0, ball.1));
         play.drag((600.0, 600.0), at, 1.0);
         play.wait(0.3);
         let before = play.stage.yarn.x;
         play.stage.pressed(Button::Right, false, at.0, at.1, play.now);
         play.wait(1.0);
         assert!((play.stage.yarn.x - before).abs() > 40.0, "{before} {}", play.stage.yarn.x);
+    }
+
+    /// The yarn is small, so it has to be easier to touch than it looks
+    #[test]
+    fn the_yarn_feels_a_touch_well_outside_its_drawing() {
+        for size in [0.6, 1.0, 3.0] {
+            let mut stage = Stage::new(2048.0, 1151.0, size, false);
+            stage.update(DT, 10.0);
+            let (ball, r) = (stage.yarn.center(), stage.yarn.r);
+            assert!(r < 17.0, "{r}");
+            assert!(stage.is_on_yarn(ball.0, ball.1 - r - 23.0) && !stage.is_on_yarn(ball.0, ball.1 - r - 25.0));
+            let mut moves = |away: f64| {
+                let mut yarn = stage.yarn.clone();
+                std::mem::swap(&mut stage.yarn, &mut yarn);
+                stage.hit(Side::Right, (stage.yarn.x - away, stage.yarn.z * SE), false);
+                std::mem::swap(&mut stage.yarn, &mut yarn);
+                yarn.speed() > 100.0
+            };
+            assert!(moves(r + 39.0 * 1.16), "{size}");
+            assert!(!moves(r + 41.0 * 1.16), "{size}");
+        }
     }
 
     #[test]
@@ -1066,6 +1135,7 @@ mod tests {
         play.stage.set_show_yarn(false);
         // Some of them at night
         play.stage.set_light(if seed % 3 == 0 { Light::NIGHT } else { Light::DAY });
+        play.stage.set_bed(if seed % 2 == 0 { Bed::House } else { Bed::Cushion });
         play.stage.go_home(corner, sizes.1, seed, play.now);
         assert!(!play.stage.has_arrived());
         play.wait(4.0);
@@ -1183,6 +1253,75 @@ mod tests {
         play.stage.go_home(Corner::BottomRight, 1.0, 1, play.now);
         assert_eq!((play.stage.food, play.stage.island().unwrap().0.food), (BITES, FULL));
         assert!(heap(0) == 0 && heap(1) == 1 && heap(BITES) == FULL);
+    }
+
+    #[test]
+    fn sleeps_in_the_house_and_only_uses_its_door() {
+        std::thread::scope(|s| {
+            for (sizes, seed) in [((0.6, 0.8), 1), ((1.0, 1.0), 2), ((3.0, 1.0), 4), ((0.4, 2.0), 5)] {
+                s.spawn(move || {
+                    let mut play = live(Corner::BottomRight, sizes, seed, 1.0, |_| {});
+                    play.stage.set_bed(Bed::House);
+                    play.wait(3.0);
+                    let (mut naps, mut visits, mut through_walls, mut before) = (0, 0, 0, false);
+                    for _ in 0..(5400.0 / DT) as usize {
+                        play.wait(DT * 1.01);
+                        let (stage, cat) = (&play.stage, play.stage.placed.as_ref().unwrap());
+                        let island = stage.island().unwrap().0;
+                        if cat.state == State::Doing(Clip::Sleep) {
+                            naps += 1;
+                            assert!(stage.indoors, "sizes {sizes:?}: sleeps outside");
+                        }
+                        if stage.indoors != before {
+                            // Beside the door
+                            let off = (cat.x - island.in_house().0).abs() / cat.scale;
+                            through_walls += usize::from(off > 30.0);
+                            visits += 1;
+                        }
+                        before = stage.indoors;
+                    }
+                    assert!(naps > 1000 && visits > 10, "sizes {sizes:?}: {naps} {visits}");
+                    // A huge cat has little room to walk in straight
+                    assert!(through_walls * 50 <= visits, "sizes {sizes:?}: {through_walls} of {visits}");
+                    play.stage.set_bed(Bed::Cushion);
+                    play.wait(2.0);
+                    assert!(!play.stage.indoors);
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn the_walls_hide_the_cat_except_in_the_door() {
+        use crate::draw::{Place, paint};
+        let mut play = live(Corner::BottomRight, (1.0, 1.0), 2, 1.0, |_| {});
+        play.stage.set_bed(Bed::House);
+        for _ in 0..200_000 {
+            play.wait(DT * 1.01);
+            if play.state() == State::Doing(Clip::Sleep) {
+                break;
+            }
+        }
+        let cat = play.stage.placed.as_ref().unwrap();
+        // A big spot in place of the cat, and one above it that stays
+        let spot = |x: f64, y: f64, r: f64| {
+            let mut spot = Ops::default();
+            let mut line = Line::default();
+            line.ellipse((x, y), r, r);
+            spot.fill(line, 0xFF0000, 1.0);
+            spot.list
+        };
+        let mut ops = spot(0.0, 0.0, 140.0);
+        ops.extend(spot(0.0, -90.0, 5.0));
+        play.stage.hide_behind_house(&mut ops, 1);
+        let mut map = tiny_skia::Pixmap::new(300, 300).unwrap();
+        paint(&mut map.as_mut(), &ops, Place { x: 150.0, y: 150.0, scale: 1.0 });
+        let step = play.stage.island().unwrap().0.before_house();
+        let seen = |x: i32, y: i32| map.pixel((150 + x) as u32, (150 + y) as u32).unwrap().alpha() > 200;
+        let door = ((step.0 - cat.x) / cat.scale) as i32;
+        assert!(seen(door, -10) && seen(door - 25, -10) && seen(door + 25, -10), "in the door");
+        assert!(!seen(door - 45, -10) && !seen(door + 45, -10) && !seen(door, -75), "behind the walls");
+        assert!(seen(0, -90) && seen(door, 60), "above the cat, and in front of the house");
     }
 
     #[test]

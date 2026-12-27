@@ -18,6 +18,8 @@ pub struct Op {
     pub on_floor: bool,
     /// Paint only inside this
     pub clip: Option<Rc<Path>>,
+    /// Take away what's painted so far instead
+    pub erase: bool,
 }
 
 #[derive(Default)]
@@ -30,7 +32,23 @@ impl Ops {
     fn add(&mut self, line: Line, color: u32, alpha: f64, stroke: Option<f64>) {
         if let Some(path) = line.0.finish() {
             let clip = self.clip.clone();
-            self.list.push(Op { path: path.into(), color, alpha: alpha.min(1.0), stroke, on_floor: false, clip });
+            self.list.push(Op {
+                path: path.into(),
+                color,
+                alpha: alpha.min(1.0),
+                stroke,
+                on_floor: false,
+                clip,
+                erase: false,
+            });
+        }
+    }
+
+    /// Takes away what's painted so far, except inside the inner lines
+    pub fn erase(&mut self, line: Line) {
+        self.fill(line, 0, 1.0);
+        if let Some(op) = self.list.last_mut() {
+            op.erase = true;
         }
     }
 

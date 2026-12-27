@@ -295,6 +295,10 @@ impl App {
                 self.store.change(|s| s.daylight = daylight);
                 self.tell(Msg::Daylight(daylight));
             }
+            Command::Bed(bed) => {
+                self.store.change(|s| s.bed = bed);
+                self.tell(Msg::Bed(bed));
+            }
             Command::ResetIslandSize => self.change_island(|s| s.island_size = 1.0),
             Command::Show => self.toggle(),
             Command::PauseInGames => {

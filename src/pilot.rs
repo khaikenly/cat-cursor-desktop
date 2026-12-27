@@ -11,7 +11,7 @@ use crate::{
     cat::{REACH, Side, State},
     clips::Clip,
     daylight::Light,
-    island::Island,
+    island::{Bed, IN_HOUSE_YAW, Island},
     math::{mix, smooth},
     rig::{CE, SE},
 };
@@ -37,6 +37,10 @@ pub enum Do {
     Eat(bool),
     /// Takes some food out of the bowl
     Bite,
+    /// Looks this way
+    Face(f64),
+    /// Goes into the house from here on, or leaves it
+    Visit(bool),
 }
 
 /// What the pilot looks at before it decides
@@ -284,6 +288,11 @@ impl Pilot {
 
     fn plan(&mut self, act: Act, seen: &Seen) {
         self.careful = matches!(act, Act::Hunt | Act::Carry);
+        if seen.island.is_in_house(seen.body) {
+            // Through the door, not through the wall
+            let to = seen.island.before_house();
+            self.steps.extend([Step::Now(Do::Visit(false)), Step::Go { to, speed: 70.0, bend: 0.0 }]);
+        }
         match act {
             Act::Stroll => {
                 for _ in 0..self.dice.count(2, 4) {
@@ -338,8 +347,22 @@ impl Pilot {
             }
             Act::Sleep => {
                 self.tired = 0.0;
+                let speed = self.dice.within(50.0, 75.0);
+                if seen.island.bed == Bed::House {
+                    // In at the door, and round to look out of it
+                    self.steps.extend([
+                        Step::Go { to: seen.island.before_house(), speed, bend: 0.0 },
+                        Step::Now(Do::Visit(true)),
+                        Step::Go { to: seen.island.in_house(), speed: 42.0, bend: 0.0 },
+                        Step::Wait(0.2),
+                        Step::Go { to: seen.island.bed(), speed: 45.0, bend: 0.0 },
+                        Step::Now(Do::Face(IN_HOUSE_YAW)),
+                        Step::Wait(0.6),
+                    ]);
+                } else {
+                    self.steps.push_back(Step::Go { to: seen.island.bed(), speed, bend: 0.0 });
+                }
                 self.steps.extend([
-                    Step::Go { to: seen.island.bed(), speed: self.dice.within(50.0, 75.0), bend: 0.0 },
                     Step::Now(Do::KeepAwake(false)),
                     // It takes about 5 seconds to lie down and fall asleep
                     Step::Wait(5.0 + self.dice.within(20.0, 60.0) * (1.0 + 0.3 * self.light.dark)),
@@ -423,7 +446,7 @@ impl Pilot {
             // The root spreads the places evenly over the floor
             let r = spread * island.r * self.dice.within(0.0, 1.0).sqrt();
             to = island.for_paws((island.x + r * c, island.z + r * s));
-            if island.rests_off_bowl(to) >= CLEAR {
+            if island.rests_clear(to, false) >= CLEAR {
                 break;
             }
         }
@@ -440,8 +463,8 @@ impl Pilot {
                     let middle = ((from.0 + to.0) / 2.0 + aside.0 * bend, (from.1 + to.1) / 2.0 + aside.1 * bend);
                     seen.island.for_paws(middle)
                 };
-                // Round the bowl if it's in the way
-                let good = |by: P, more: f64| walks_off_bowl(seen, [from, by, to]).min(CLEAR) - 3.0 * more.abs();
+                // Round the bowl and the house if they're in the way
+                let good = |by: P, more: f64| walks_clear(seen, [from, by, to]).min(CLEAR) - 3.0 * more.abs();
                 let mut best = (good(by(bend), 0.0), by(bend));
                 for more in [0.2, -0.2, 0.4, -0.4, 0.7, -0.7, 1.0, -1.0, 1.4, -1.4] {
                     let by = by(bend + more);
@@ -483,7 +506,7 @@ impl Pilot {
                 let goal = beside_yarn(seen, (dx * k, dz * k));
                 let left = (goal.0 - self.at.0).hypot(goal.1 - self.at.1);
                 if left > 1e-6 {
-                    let next = round_bowl(seen, self.at, goal);
+                    let next = round_things(seen, self.at, goal);
                     let (dx, dz) = (next.0 - self.at.0, next.1 - self.at.1);
                     let by = (speed * seen.cat).min(left * 7.0 + 12.0) * smooth(self.t, -0.05, 0.25) * dt;
                     let k = (by / dx.hypot(dz).max(1e-6)).min(1.0);
@@ -521,24 +544,26 @@ fn on_curve([from, by, to]: [P; 3], k: f64) -> P {
     (on(from.0, by.0, to.0), on(from.1, by.1, to.1))
 }
 
-/// How close the cat's feet come to the bowl on this way, in cat units. The
-/// body is drawn along behind the paws.
-fn walks_off_bowl(seen: &Seen, way: [P; 3]) -> f64 {
+/// How close the cat's feet come to the bowl or the house on this way, in cat
+/// units. The body is drawn along behind the paws.
+fn walks_clear(seen: &Seen, way: [P; 3]) -> f64 {
     const PARTS: u32 = 30;
     let mut body = seen.body;
     let mut nearest = f64::MAX;
+    // Not the house if it goes in or out
+    let visits = seen.island.is_in_house(way[0]) || seen.island.is_in_house(way[2]) || seen.island.is_in_house(body);
     for i in 1..=PARTS {
         let mouse = on_curve(way, f64::from(i) / f64::from(PARTS));
         let (dx, dz) = (body.0 - mouse.0, body.1 - mouse.1);
         let k = (REACH * seen.cat / dx.hypot(dz).max(1e-6)).min(1.0);
         body = (mouse.0 + dx * k, mouse.1 + dz * k);
-        nearest = nearest.min(seen.island.off_bowl(body, mouse));
+        nearest = nearest.min(seen.island.clear(body, mouse, visits));
     }
-    nearest.min(seen.island.rests_off_bowl(way[2]))
+    nearest.min(seen.island.rests_clear(way[2], visits))
 }
 
 /// Where the mouse goes to be this far from the yarn, on another side of it if
-/// the cat would stand in the bowl
+/// the cat would stand in the bowl or in a wall
 fn beside_yarn(seen: &Seen, (x, z): P) -> P {
     let behind = 1.0 + REACH * seen.cat / x.hypot(z).max(1e-6);
     let sides = [0.0, 0.4, -0.4, 0.8, -0.8, 1.2, -1.2, 1.7, -1.7, 2.3, -2.3].map(|a: f64| {
@@ -547,15 +572,19 @@ fn beside_yarn(seen: &Seen, (x, z): P) -> P {
         let mouse = seen.island.for_paws((seen.yarn.0 + x, seen.yarn.1 + z));
         (mouse, (seen.yarn.0 + x * behind, seen.yarn.1 + z * behind))
     });
-    let free = sides.iter().find(|(mouse, body)| seen.island.off_bowl(*body, *mouse) >= CLEAR);
+    let free = sides.iter().find(|(mouse, body)| seen.island.clear(*body, *mouse, false) >= CLEAR);
     free.unwrap_or(&sides[0]).0
 }
 
 /// Where to go first to get to `goal` without the body being drawn through the
-/// bowl
-fn round_bowl(seen: &Seen, at: P, goal: P) -> P {
-    let bowl = seen.island.bowl();
-    let keep = seen.island.bowl_size().0 + 26.0 * seen.cat;
+/// bowl or the house
+fn round_things(seen: &Seen, at: P, goal: P) -> P {
+    seen.island.things().into_iter().fold(goal, |goal, thing| round(seen, at, goal, thing))
+}
+
+fn round(seen: &Seen, at: P, goal: P, [x, z, r]: [f64; 3]) -> P {
+    let bowl = (x, z);
+    let keep = r + 26.0 * seen.cat;
     let (dx, dz) = (goal.0 - at.0, goal.1 - at.1);
     let part = ((bowl.0 - at.0) * dx + (bowl.1 - at.1) * dz) / (dx * dx + dz * dz).max(1e-6);
     let off = (at.0 + part * dx - bowl.0, at.1 + part * dz - bowl.1);

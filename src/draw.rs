@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use tiny_skia::{
-    Color, FillRule, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, PixmapMut, Rect, Stroke, Transform,
+    BlendMode, Color, FillRule, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, PixmapMut, Rect, Stroke, Transform,
 };
 
 use crate::{display::Display, ops::Op, rig::SE};
@@ -27,7 +27,7 @@ impl Place {
 /// The pixels that painting may change: left, top, right, bottom
 pub fn bounds(ops: &[Op], place: Place) -> Option<[f64; 4]> {
     let mut all: Option<[f64; 4]> = None;
-    for op in ops {
+    for op in ops.iter().filter(|op| !op.erase) {
         let edges = |path: &Path, tall: f64| {
             let b: Rect = path.bounds();
             [f64::from(b.left()), f64::from(b.top()) * tall, f64::from(b.right()), f64::from(b.bottom()) * tall]
@@ -83,6 +83,11 @@ pub fn paint(out: &mut PixmapMut, ops: &[Op], place: Place) {
         // The shadow is made of many layers so faint that hard edges don't
         // show, and they take far less time
         paint.anti_alias = !op.on_floor;
+        if op.erase {
+            paint.blend_mode = BlendMode::DestinationOut;
+            out.fill_path(&op.path, &paint, FillRule::EvenOdd, transform, inside);
+            continue;
+        }
         match op.stroke {
             None => out.fill_path(&op.path, &paint, FillRule::Winding, transform, inside),
             Some(width) => {

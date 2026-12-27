@@ -19,7 +19,13 @@ use windows::{
     core::{HSTRING, PCWSTR, Result},
 };
 
-use crate::{coat::Fur, daylight::Daylight, island::Corner, keys, settings::Settings};
+use crate::{
+    coat::Fur,
+    daylight::Daylight,
+    island::{Bed, Corner},
+    keys,
+    settings::Settings,
+};
 
 /// The message that says what the mouse did to the icon
 pub const CLICKED: u32 = WM_APP + 1;
@@ -39,6 +45,7 @@ pub enum Command {
     IslandSmaller,
     ResetIslandSize,
     Daylight(Daylight),
+    Bed(Bed),
     Show,
     PauseInGames,
     Hotkey,
@@ -122,6 +129,9 @@ fn items(view: &View) -> Vec<Item> {
             light("Always night", Daylight::Night),
         ],
     };
+    let bed = |label, bed| entry(label, true, Mark::Radio(settings.bed == bed), Some(Command::Bed(bed)));
+    let beds =
+        Item::Group { label: "Cat bed", items: vec![bed("Cushion", Bed::Cushion), bed("Cardboard house", Bed::House)] };
     let change = match &hotkey {
         None => "Set island hotkey…".into(),
         Some(hotkey) if view.hotkey_active || view.recording => format!("Change hotkey ({hotkey})…"),
@@ -146,6 +156,7 @@ fn items(view: &View) -> Vec<Item> {
         plain("Feed the cat", true, Command::Feed),
         island_settings,
         daylight,
+        beds,
         Item::Separator,
         check("Show cat", view.visible, Command::Show),
     ];
@@ -311,6 +322,7 @@ mod tests {
             on("Feed the cat"),
             on("Island corner and size"),
             on("Day and night"),
+            on("Cat bed"),
             on("Show cat"),
             on("Pause in games and full-screen apps"),
             on("Change hotkey (Ctrl+Win+C)…"),
@@ -320,7 +332,7 @@ mod tests {
         assert_eq!(labels(&view), expected);
         view.hotkey_active = false;
         view.paused_for = Some("vlc");
-        assert_eq!(labels(&view)[16], off("Paused while vlc is in front"));
+        assert_eq!(labels(&view)[17], off("Paused while vlc is in front"));
         assert!(labels(&view).contains(&on("Change hotkey (Ctrl+Win+C, taken by another app)…")));
         view.recording = true;
         assert!(labels(&view).contains(&on("Change hotkey (Ctrl+Win+C)…")));
@@ -351,6 +363,7 @@ mod tests {
         assert!(checked(Command::Island) && checked(Command::IslandCorner(Corner::TopRight)));
         assert!(!checked(Command::IslandCorner(Corner::BottomRight)));
         assert!(checked(Command::Daylight(Daylight::Auto)) && !checked(Command::Daylight(Daylight::Night)));
+        assert!(checked(Command::Bed(Bed::Cushion)) && !checked(Command::Bed(Bed::House)));
         assert_ne!(at(Command::IslandBigger), at(Command::Bigger));
         assert_eq!(commands.last(), Some(&Some(Command::Quit)));
         unsafe { DestroyMenu(menu) }.unwrap();
