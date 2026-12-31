@@ -22,6 +22,7 @@ use windows::{
 use crate::{
     coat::Fur,
     daylight::Daylight,
+    holiday::Holidays,
     island::{Bed, Corner},
     keys,
     settings::Settings,
@@ -45,6 +46,7 @@ pub enum Command {
     IslandSmaller,
     ResetIslandSize,
     Daylight(Daylight),
+    Holidays(Holidays),
     Bed(Bed),
     Show,
     PauseInGames,
@@ -80,8 +82,6 @@ enum Item {
 pub struct View<'a> {
     pub settings: &'a Settings,
     pub visible: bool,
-    /// The cat lives on its island
-    pub home: bool,
     /// The game or full-screen app the cat makes way for
     pub paused_for: Option<&'a str>,
     /// The hotkey works
@@ -129,6 +129,19 @@ fn items(view: &View) -> Vec<Item> {
             light("Always night", Daylight::Night),
         ],
     };
+    let holiday =
+        |label, chosen| entry(label, true, Mark::Radio(settings.holidays == chosen), Some(Command::Holidays(chosen)));
+    let holidays = Item::Group {
+        label: "Holidays",
+        items: vec![
+            holiday("Auto (by the date)", Holidays::Auto),
+            holiday("None", Holidays::None),
+            holiday("New Year", Holidays::NewYear),
+            holiday("Tết", Holidays::Tet),
+            holiday("Halloween", Holidays::Halloween),
+            holiday("Christmas", Holidays::Christmas),
+        ],
+    };
     let bed = |label, bed| entry(label, true, Mark::Radio(settings.bed == bed), Some(Command::Bed(bed)));
     let beds =
         Item::Group { label: "Cat bed", items: vec![bed("Cushion", Bed::Cushion), bed("Cardboard house", Bed::House)] };
@@ -152,10 +165,11 @@ fn items(view: &View) -> Vec<Item> {
         plain("−  Smaller", settings.next_size(false).is_some(), Command::Smaller),
         plain("Reset size", settings.size != 1.0, Command::ResetSize),
         Item::Separator,
-        check(&island, view.home, Command::Island),
+        check(&island, settings.on_island, Command::Island),
         plain("Feed the cat", true, Command::Feed),
         island_settings,
         daylight,
+        holidays,
         beds,
         Item::Separator,
         check("Show cat", view.visible, Command::Show),
@@ -298,7 +312,6 @@ mod tests {
         let mut view = View {
             settings: &settings,
             visible: true,
-            home: false,
             paused_for: None,
             hotkey_active: true,
             recording: false,
@@ -322,6 +335,7 @@ mod tests {
             on("Feed the cat"),
             on("Island corner and size"),
             on("Day and night"),
+            on("Holidays"),
             on("Cat bed"),
             on("Show cat"),
             on("Pause in games and full-screen apps"),
@@ -332,7 +346,7 @@ mod tests {
         assert_eq!(labels(&view), expected);
         view.hotkey_active = false;
         view.paused_for = Some("vlc");
-        assert_eq!(labels(&view)[17], off("Paused while vlc is in front"));
+        assert_eq!(labels(&view)[18], off("Paused while vlc is in front"));
         assert!(labels(&view).contains(&on("Change hotkey (Ctrl+Win+C, taken by another app)…")));
         view.recording = true;
         assert!(labels(&view).contains(&on("Change hotkey (Ctrl+Win+C)…")));
@@ -343,11 +357,10 @@ mod tests {
 
     #[test]
     fn numbers_every_entry_also_those_of_the_inner_menu() {
-        let settings = Settings { island: Corner::TopRight, ..Default::default() };
+        let settings = Settings { island: Corner::TopRight, on_island: true, ..Default::default() };
         let view = View {
             settings: &settings,
             visible: true,
-            home: true,
             paused_for: None,
             hotkey_active: false,
             recording: false,
@@ -363,6 +376,7 @@ mod tests {
         assert!(checked(Command::Island) && checked(Command::IslandCorner(Corner::TopRight)));
         assert!(!checked(Command::IslandCorner(Corner::BottomRight)));
         assert!(checked(Command::Daylight(Daylight::Auto)) && !checked(Command::Daylight(Daylight::Night)));
+        assert!(checked(Command::Holidays(Holidays::Auto)) && !checked(Command::Holidays(Holidays::Tet)));
         assert!(checked(Command::Bed(Bed::Cushion)) && !checked(Command::Bed(Bed::House)));
         assert_ne!(at(Command::IslandBigger), at(Command::Bigger));
         assert_eq!(commands.last(), Some(&Some(Command::Quit)));

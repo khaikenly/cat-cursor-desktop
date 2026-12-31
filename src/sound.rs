@@ -222,7 +222,9 @@ impl Director {
     fn looping(&self, now: f64) -> Option<Loop> {
         let rate = self.voice();
         match self.state {
-            State::Doing(Clip::Purr360) => Some(Loop { name: Name::Purr, rate, fade_in: 0.35, fade_out: 0.6 }),
+            State::Doing(Clip::Purr360) | State::Petted => {
+                Some(Loop { name: Name::Purr, rate, fade_in: 0.35, fade_out: 0.6 })
+            }
             State::Doing(Clip::Roll) => Some(Loop { name: Name::Roll, rate: 1.0, fade_in: 0.08, fade_out: 0.12 }),
             State::Doing(Clip::Sleep) if now - self.asleep_since < SNORE_SECONDS => {
                 Some(Loop { name: Name::Sleep, rate, fade_in: 1.2, fade_out: 1.6 })

@@ -5,13 +5,17 @@
 use std::f64::consts::TAU;
 
 use crate::{
+    butterfly::Butterfly,
     cat::{Cat, Placed, Side, State},
     clips::Clip,
     daylight::Light,
+    fireworks::Show,
+    holiday::{Fireworks, Party},
     island::{Bed, CARD_LIGHT, Corner, FULL, Island, KIBBLE},
     math::{mix, smooth},
     mouse::Button,
     ops::{Line, Op, Ops},
+    petting::{Body, Petting},
     pilot::{Do, Pilot, Seen},
     pose::ROOT_YAW,
     rig::{CE, SE},
@@ -155,6 +159,7 @@ pub struct Stage {
     over_menu: bool,
     /// 0 normally, 1 when shrunk over a menu
     shrink: f64,
+    petting: Petting,
     yarn_press: Option<Press>,
     file_press: Option<FilePress>,
     ripples: Vec<Ripple>,
@@ -174,7 +179,9 @@ pub struct Stage {
     pilot: Option<Pilot>,
     /// Stays a moment after the cat left
     island: Option<Island>,
-    /// How visible it is
+    /// Flies over it once the cat is there
+    butterfly: Option<Butterfly>,
+    /// How visible the island is
     island_shown: f64,
     corner: Corner,
     island_size: f64,
@@ -186,6 +193,9 @@ pub struct Stage {
     /// Changes slowly to the light it should be
     light: Light,
     light_goal: Light,
+    party: Party,
+    /// Behind the island
+    fireworks: Option<Show>,
     /// Bites in the bowl
     food: u32,
     /// Kibbles that still have to fall, and for how long none has
@@ -211,6 +221,7 @@ impl Stage {
             mouse: None,
             over_menu: false,
             shrink: 0.0,
+            petting: Petting::default(),
             yarn_press: None,
             file_press: None,
             ripples: Vec::new(),
@@ -224,6 +235,7 @@ impl Stage {
             events: Vec::new(),
             pilot: None,
             island: None,
+            butterfly: None,
             island_shown: 0.0,
             corner: Corner::default(),
             island_size: 1.0,
@@ -232,6 +244,8 @@ impl Stage {
             indoors: false,
             light: Light::DAY,
             light_goal: Light::DAY,
+            party: Party::default(),
+            fireworks: None,
             food: BITES,
             to_pour: 0,
             pour_clock: 0.0,
@@ -339,6 +353,7 @@ impl Stage {
     pub fn leave_home(&mut self) {
         self.let_go();
         if self.pilot.take().is_some() {
+            self.butterfly = None;
             self.cat.keep_awake(false);
             self.yarn.set_circle(None);
             self.yarn.set_things(Vec::new());
@@ -359,9 +374,11 @@ impl Stage {
         let page = (self.width, self.height);
         let mut island = Island::new(page, self.island_size, self.size, self.cat_scale(), self.corner);
         (island.food, island.light, island.bed) = (heap(self.food), self.light, self.bed);
+        island.holiday = self.party.holiday;
         if new && self.island.as_ref() != Some(&island) {
             self.island_shown = 0.0;
         }
+        self.butterfly = None;
         self.yarn.set_circle(Some(island.for_yarn(self.yarn.r)));
         self.yarn.set_things(island.things());
         if new {
@@ -387,6 +404,28 @@ impl Stage {
         if self.island.is_none() {
             self.light = light;
         }
+    }
+
+    /// What the island is decorated for, and whether there are fireworks
+    pub fn set_party(&mut self, party: Party) {
+        self.party = party;
+    }
+
+    fn update_fireworks(&mut self, dt: f64, now: f64) {
+        let Some(island) = self.island.as_ref().filter(|_| self.pilot.is_some() && !self.reduced_motion) else {
+            self.fireworks = None;
+            return;
+        };
+        // Nobody would see them by day
+        let how = if self.light.dark > 0.5 { self.party.fireworks } else { Fireworks::None };
+        if how != Fireworks::None || self.fireworks.is_some() {
+            let show = self.fireworks.get_or_insert_with(|| Show::new((now * 1e6) as u64));
+            show.update(dt, island, self.width, how);
+        }
+    }
+
+    pub fn draw_fireworks(&self) -> Ops {
+        self.fireworks.as_ref().map(Show::draw).unwrap_or_default()
     }
 
     /// Fills the bowl on the island and calls the cat to it
@@ -425,7 +464,7 @@ impl Stage {
         }
         self.light = self.light.towards(self.light_goal, dt / LIGHT_SECONDS);
         if let Some(island) = &mut self.island {
-            (island.food, island.light) = (heap(self.food), self.light);
+            (island.food, island.light, island.holiday) = (heap(self.food), self.light, self.party.holiday);
         }
     }
 
@@ -440,7 +479,11 @@ impl Stage {
         if !self.is_home() && self.island_shown == 0.0 {
             self.island = None;
         }
-        if self.intro.is_some() {
+        self.update_butterfly(dt, now);
+        self.update_fireworks(dt, now);
+        let petted = self.placed.as_ref().is_some_and(|p| p.state == State::Petted);
+        if self.intro.is_some() || petted || self.petting.stops_it() {
+            // It goes on with what it was doing after that
             return;
         }
         let cat = self.cat_scale();
@@ -455,17 +498,39 @@ impl Stage {
             yarn_speed: self.yarn.speed(),
             // What's still falling counts too
             food: if self.to_pour > 0 { BITES } else { self.food },
+            fly: self.butterfly.as_ref().map(|b| (b.x, b.z)),
+            fly_rests: self.butterfly.as_ref().is_some_and(Butterfly::rests),
         };
         for what in pilot.update(dt, &seen) {
             self.obey(what, now);
         }
     }
 
+    fn update_butterfly(&mut self, dt: f64, now: f64) {
+        let ((x, y), cat) = (self.cat.mouse(), self.cat_scale());
+        let (Some(pilot), Some(island)) = (&self.pilot, &self.island) else { return };
+        if self.reduced_motion || !pilot.has_arrived() {
+            self.butterfly = None;
+            return;
+        }
+        // The time makes it fly differently each time
+        let fly = self.butterfly.get_or_insert_with(|| Butterfly::new(island, (now * 1e6) as u64));
+        fly.update(dt, island, cat, (x, y / SE), pilot.is_stalking());
+    }
+
     fn obey(&mut self, what: Do, now: f64) {
         let (x, y) = self.cat.mouse();
         match what {
             Do::Move(x, y) => self.cat.mouse_moved(x, y, now),
-            Do::Press(side) => self.cat.press(side, x, y, now),
+            Do::Press(side) => {
+                self.cat.press(side, x, y, now);
+                let (paws, reach) = ((x, y / SE), 2.0 * SWAT_REACH * self.cat_scale());
+                let near = |fly: &&mut Butterfly| (fly.x - paws.0).hypot(fly.z - paws.1) < reach;
+                if let (Some(fly), Some(island)) = (self.butterfly.as_mut().filter(near), &self.island) {
+                    // It sees the paws coming
+                    fly.startle(island, paws);
+                }
+            }
             Do::TakeYarn => {
                 self.yarn_press = Some(Press { x, y, since: now, held: false, t: 0.0 });
                 self.take_yarn();
@@ -499,7 +564,7 @@ impl Stage {
         if self.yarn_press.as_ref().is_some_and(|p| !p.held && far((p.x, p.y))) {
             self.take_yarn();
         }
-        if self.attached {
+        if self.attached && !self.is_stroked(x, y, at) {
             self.cat.mouse_moved(x, y, at);
         }
         if let Some(loud) = self.volume.mouse_moved(x, y, self.height, at) {
@@ -511,12 +576,54 @@ impl Stage {
         }
     }
 
+    /// The mouse is a hand on the cat, which holds still for it
+    fn is_stroked(&mut self, x: f64, y: f64, at: f64) -> bool {
+        let busy = self.yarn_press.is_some() || self.file_press.is_some() || self.over_menu || self.intro.is_some();
+        let Some(cat) = self.placed.as_ref().filter(|_| !busy) else {
+            self.petting.stop();
+            return false;
+        };
+        use Clip::{Idle, LieDown, Sit, Sleep, Walk};
+        if !matches!(cat.state, State::Doing(Idle | Walk | Sit | LieDown | Sleep) | State::Meow | State::Petted) {
+            self.petting.stop();
+            return false;
+        }
+        let near = |p: (f64, f64)| ((p.0 - cat.x) / cat.scale, (p.1 - cat.y) / cat.scale);
+        // The cat that follows the mouse has to reach it first
+        let calm = self.is_home() || cat.away < 6.0 * cat.scale;
+        self.petting.moved(near((x, y)), at, cat.scale, &Body::new(&cat.pose, near(cat.mouse)), calm)
+    }
+
+    /// So near that it may touch the cat
+    pub fn is_near_cat(&self, x: f64, y: f64) -> bool {
+        self.placed.as_ref().is_some_and(|cat| (x - cat.x).hypot(y - cat.y) < 110.0 * cat.scale)
+    }
+
+    /// On the island the mouse can only stroke the cat; `None` when it's
+    /// elsewhere
+    pub fn hand_moved(&mut self, hand: Option<(f64, f64)>, at: f64) {
+        match hand {
+            Some((x, y)) => _ = self.is_stroked(x, y, at),
+            None => _ = self.petting.stop(),
+        }
+    }
+
+    /// The cat goes to the mouse again
+    fn leave_hand(&mut self, at: f64) {
+        if self.petting.stop()
+            && let Some((x, y)) = self.mouse.filter(|_| self.attached && !self.is_home())
+        {
+            self.cat.mouse_moved(x, y, at);
+        }
+    }
+
     /// `on_file` is for a left press on a file or folder
     pub fn pressed(&mut self, button: Button, on_file: bool, x: f64, y: f64, at: f64) {
         if button == Button::Left && on_file {
             self.file_press = Some(FilePress { x, y, tried: false, held: false });
             return;
         }
+        self.petting.stop();
         self.mouse = Some((x, y));
         if let Some(intro) = &mut self.intro {
             intro.t = intro.t.max(INTRO_LOADED);
@@ -568,6 +675,7 @@ impl Stage {
     /// Lines, positive is right and down
     pub fn scrolled(&mut self, dx: i32, dy: i32, at: f64) {
         const LINE: f64 = 16.0;
+        self.leave_hand(at);
         if self.attached {
             self.cat.scrolled(f64::from(dx) * LINE, f64::from(dy) * LINE, at);
         }
@@ -627,6 +735,12 @@ impl Stage {
         if self.yarn_press.as_ref().is_some_and(|p| !p.held && now - p.since >= DRAG_WAIT) {
             self.take_yarn();
         }
+        if self.petting.update(now)
+            && let Some((x, y)) = self.mouse.filter(|_| self.attached && !self.is_home())
+        {
+            self.cat.mouse_moved(x, y, now);
+        }
+        self.cat.pet(self.petting.is_on(), self.petting.enjoys());
         self.update_island(dt, now);
         self.pour(dt);
 
@@ -813,8 +927,7 @@ impl Stage {
             return;
         }
         let (ux, uz) = (dx / away, dz / away);
-        ball.x += ux * (reach - away);
-        ball.z += uz * (reach - away);
+        ball.shove(ux * (reach - away), uz * (reach - away));
         let push = (speed.0 - ball.vx) * ux + (speed.1 - ball.vz) * uz;
         if push > 0.0 {
             ball.push(ux * push * 1.12, uz * push * 1.12, if push > 500.0 { 90.0 } else { 0.0 });
@@ -828,6 +941,7 @@ impl Stage {
             self.cat.drop();
         }
         self.over_menu = false;
+        self.petting.stop();
         self.cat.eat(false);
         if let Some(pilot) = &mut self.pilot {
             pilot.reset();
@@ -861,9 +975,26 @@ impl Stage {
         self.show_yarn || self.is_home()
     }
 
-    /// Rings where a paw hit, bits of card and the dot where the mouse is
+    /// The butterfly is behind the cat, not in front of it
+    pub fn is_butterfly_behind(&self) -> bool {
+        self.butterfly.as_ref().zip(self.placed.as_ref()).is_some_and(|(fly, cat)| fly.z * SE < cat.y)
+    }
+
+    pub fn draw_butterfly(&self) -> Ops {
+        let mut out = Ops::default();
+        if let (Some(fly), Some(island)) = (&self.butterfly, &self.island) {
+            fly.draw(&mut out, island, self.cat_scale());
+        }
+        out
+    }
+
+    /// The butterfly's shadow, rings where a paw hit, bits of card and the dot
+    /// where the mouse is
     pub fn marks(&self) -> Ops {
         let mut out = Ops::default();
+        if let (Some(fly), Some(island)) = (&self.butterfly, &self.island) {
+            fly.draw_shadow(&mut out, island, self.cat_scale());
+        }
         for ripple in &self.ripples {
             let t = ripple.t / RIPPLE_SECONDS;
             let r = ripple.size * (8.0 + 34.0 * (1.0 - (1.0 - t).powi(3)));
@@ -1160,7 +1291,7 @@ mod tests {
         std::thread::scope(|s| {
             for (corner, sizes, seed) in homes {
                 s.spawn(move || {
-                    let (mut hits, mut widest, mut scraps, mut trodden) = (0, 0.0_f64, 0, 0);
+                    let (mut hits, mut swats, mut widest, mut scraps, mut trodden) = (0, 0, 0.0_f64, 0, 0);
                     let play = live(corner, sizes, seed, 7200.0, |stage| {
                         let (island, shown) = stage.island().unwrap();
                         assert_eq!(shown, 1.0);
@@ -1171,8 +1302,9 @@ mod tests {
                         let yarn = away(stage.yarn.x, stage.yarn.z);
                         assert!(yarn < 1.0, "yarn, sizes {sizes:?}: {yarn}");
                         assert!(stage.shows_yarn() && stage.dot == 0.0);
-                        let scratches = island.is_on_board((cat.mouse.0, cat.mouse.1 / SE));
-                        hits += usize::from(cat.hit.is_some() && !scratches && stage.yarn.speed() > 100.0);
+                        let at_yarn = stage.pilot.as_ref().unwrap().is_careful();
+                        swats += usize::from(cat.hit.is_some() && at_yarn);
+                        hits += usize::from(cat.hit.is_some() && at_yarn && stage.yarn.speed() > 100.0);
                         scraps = scraps.max(stage.scraps.len());
                         trodden += usize::from(in_bowl(stage));
                     });
@@ -1202,11 +1334,57 @@ mod tests {
                     assert!(play.went_through(State::Stretch) && play.went_through(State::Meow));
                     // Nobody fills the bowl
                     assert!(play.went_through(State::Eat) && play.stage.food == 0, "{}", play.stage.food);
-                    let swats = play.events.iter().filter(|e| matches!(e, Event::Hit(_))).count();
                     assert!(hits * 10 > swats * 7, "sizes {sizes:?}: {hits} of {swats} swats moved the yarn");
                 });
             }
         });
+    }
+
+    #[test]
+    fn stalks_the_butterfly_and_never_gets_it() {
+        let homes = [((0.6, 0.8), 1), ((0.6, 1.0), 2), ((1.0, 1.0), 3), ((0.4, 0.6), 4), ((1.75, 1.0), 6)];
+        std::thread::scope(|s| {
+            for (sizes, seed) in homes {
+                s.spawn(move || {
+                    let (mut jumps, mut stalked, mut before) = (0, 0, false);
+                    live(Corner::BottomRight, sizes, seed, 3600.0, |stage| {
+                        let (cat, fly) = (stage.placed.as_ref().unwrap(), stage.butterfly.as_ref().unwrap());
+                        let (away, r) = ((fly.x - cat.mouse.0).hypot(fly.z - cat.mouse.1 / SE), stage.cat_scale());
+                        let stalks = stage.pilot.as_ref().unwrap().is_stalking();
+                        stalked += usize::from(stalks && !before);
+                        assert!(!stalks || fly.rests(), "sizes {sizes:?}: it left too early");
+                        if before && !stalks {
+                            // It's just taking off as the cat jumps
+                            assert!(away < 45.0 * r && fly.up < 12.0 * r, "sizes {sizes:?}: {away} {}", fly.up);
+                            jumps += 1;
+                        }
+                        before = stalks;
+                        if cat.hit.is_some() {
+                            assert!(!fly.rests() || away > 20.0 * r, "sizes {sizes:?}: got it");
+                            assert!(away.hypot(fly.up) > 14.0 * r, "sizes {sizes:?}: {away} {}", fly.up);
+                        }
+                    });
+                    assert!(jumps >= 10 && stalked - jumps <= 1, "sizes {sizes:?}: {jumps} of {stalked}");
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn the_butterfly_lives_on_the_island() {
+        let mut play = Play::ready(300.0, 300.0);
+        play.wait(2.0);
+        assert!(play.stage.butterfly.is_none() && play.stage.draw_butterfly().list.is_empty());
+        play.stage.go_home(Corner::BottomRight, 1.0, 1, play.now);
+        assert!(play.stage.butterfly.is_none(), "not before the cat is there");
+        play.wait(5.0);
+        assert!(!play.stage.draw_butterfly().list.is_empty() && !play.stage.marks().list.is_empty());
+        play.stage.leave_home();
+        assert!(play.stage.draw_butterfly().list.is_empty());
+        play.stage.set_reduced_motion(true);
+        play.stage.go_home(Corner::BottomRight, 1.0, 1, play.now);
+        play.wait(5.0);
+        assert!(play.stage.has_arrived() && play.stage.butterfly.is_none());
     }
 
     #[test]
@@ -1340,6 +1518,33 @@ mod tests {
     }
 
     #[test]
+    fn celebrates_on_the_island_at_night() {
+        use crate::holiday::Holiday;
+        let party = Party { holiday: Some(Holiday::NewYear), fireworks: Fireworks::Many };
+        let mut play = Play::ready(300.0, 300.0);
+        play.stage.set_party(party);
+        play.stage.set_light(Light::NIGHT);
+        play.wait(3.0);
+        assert!(play.stage.draw_fireworks().list.is_empty(), "only over the island");
+        play.stage.go_home(Corner::BottomRight, 1.0, 1, play.now);
+        assert_eq!(play.stage.island().unwrap().0.holiday, party.holiday);
+        play.wait(3.0);
+        assert!(!play.stage.draw_fireworks().list.is_empty());
+        // The last ones burn out by day
+        play.stage.set_light(Light::DAY);
+        play.wait(5.0);
+        assert!(play.stage.draw_fireworks().list.is_empty());
+        play.stage.set_light(Light::NIGHT);
+        play.stage.set_party(Party::default());
+        play.wait(5.0);
+        assert!(play.stage.draw_fireworks().list.is_empty() && play.stage.island().unwrap().0.holiday.is_none());
+        play.stage.set_party(party);
+        play.stage.set_reduced_motion(true);
+        play.wait(5.0);
+        assert!(play.stage.draw_fireworks().list.is_empty() && play.stage.island().unwrap().0.holiday.is_some());
+    }
+
+    #[test]
     fn runs_to_the_island_and_back_to_the_mouse() {
         let mut play = Play::ready(300.0, 300.0);
         play.stage.set_show_yarn(false);
@@ -1396,6 +1601,108 @@ mod tests {
         play.stage.go_home(Corner::TopLeft, 1.0, 1, play.now);
         play.wait(4.0);
         assert!(on_island(&play) && play.stage.island().unwrap().0.x < 640.0);
+    }
+
+    /// Where the middle of the cat is on the page
+    fn on_cat(stage: &Stage) -> (f64, f64) {
+        let cat = stage.placed.as_ref().unwrap();
+        let middle = Body::new(&cat.pose, (0.0, 0.0)).middle();
+        (cat.x + middle.0 * cat.scale, cat.y + middle.1 * cat.scale)
+    }
+
+    #[test]
+    fn enjoys_being_stroked_and_follows_the_mouse_again() {
+        for (size, rests) in [(0.4, 2.0), (0.6, 0.3), (1.0, 8.0), (3.0, 2.0)] {
+            let mut play = Play::ready(900.0, 700.0);
+            play.stage.set_size(size);
+            play.drag((800.0, 700.0), (905.0, 700.0), 0.5);
+            play.wait(rests);
+            let slept = play.state() == State::Doing(Clip::Sleep);
+            assert_eq!(slept, rests == 8.0);
+            let (cat, middle) = (play.stage.placed.as_ref().unwrap(), on_cat(&play.stage));
+            let (stood, wide) = ((cat.x, cat.y), 13.0 * cat.scale);
+            play.drag((905.0, 700.0), middle, 0.4);
+            play.events.clear();
+            for n in 0..6 {
+                let way = if n % 2 == 0 { wide } else { -wide };
+                play.drag((middle.0 - way, middle.1), (middle.0 + way, middle.1), 0.25);
+            }
+            assert_eq!(play.state(), State::Petted, "size {size}");
+            let cat = play.stage.placed.as_ref().unwrap();
+            let moved = (cat.x - stood.0).hypot(cat.y - stood.1) / cat.scale;
+            assert!(moved < 0.5, "size {size}: {moved}");
+            assert!(cat.pose.eyes.happy > 0.9 && cat.pose.fx.purr > 0.9 && cat.pose.fx.hearts > 0.3);
+            assert!(!play.went_through(State::Doing(Clip::Wake)), "it needn't wake up");
+            play.drag(middle, (300.0, 400.0), 0.6);
+            play.wait(1.0);
+            assert_ne!(play.state(), State::Petted);
+            let cat = play.stage.placed.as_ref().unwrap();
+            assert!(cat.away < 5.0 && cat.pose.fx.hearts < 0.01, "size {size}: {}", cat.away);
+        }
+    }
+
+    #[test]
+    fn a_mouse_that_only_passes_or_rests_is_no_hand() {
+        // Slowly across the cat, and a quick flick over it
+        for seconds in [0.8, 0.12] {
+            let mut play = Play::ready(900.0, 700.0);
+            play.wait(1.5);
+            let middle = on_cat(&play.stage);
+            let to = (900.0 + 5.0 * (middle.0 - 900.0), 700.0 + 5.0 * (middle.1 - 700.0));
+            play.drag((900.0, 700.0), to, seconds);
+            play.wait(1.0);
+            assert!(!play.went_through(State::Petted) && play.stage.placed.as_ref().unwrap().away < 5.0);
+        }
+        // On the cat, which makes way after a moment
+        let mut play = Play::ready(900.0, 700.0);
+        play.wait(1.5);
+        let middle = on_cat(&play.stage);
+        play.drag((900.0, 700.0), middle, 0.4);
+        let off = |stage: &Stage| {
+            let mouse = stage.placed.as_ref().unwrap().mouse;
+            (mouse.0 - middle.0).hypot(mouse.1 - middle.1)
+        };
+        assert!(off(&play.stage) > 20.0);
+        play.wait(2.0);
+        assert!(!play.went_through(State::Petted) && off(&play.stage) == 0.0);
+        assert!(play.stage.placed.as_ref().unwrap().away < 5.0);
+    }
+
+    #[test]
+    fn rubbing_the_floor_in_front_of_it_still_makes_it_turn_and_purr() {
+        let mut play = Play::ready(900.0, 700.0);
+        for _ in 0..8 {
+            play.drag((900.0, 700.0), (945.0, 700.0), 0.13);
+            play.drag((945.0, 700.0), (900.0, 700.0), 0.13);
+        }
+        assert!(play.went_through(State::Doing(Clip::Purr360)) && !play.went_through(State::Petted));
+    }
+
+    #[test]
+    fn lets_itself_be_stroked_on_the_island_and_then_lives_on() {
+        for seed in 1..7 {
+            let mut play = live(Corner::BottomRight, (0.6, 0.8), seed, 40.0, |_| {});
+            let mut strokes = 0;
+            // Tries until it holds still for a moment, like people do
+            for n in 0..4000 {
+                let hand = on_cat(&play.stage);
+                let aside = 9.0 * (f64::from(n) * DT * 14.0).sin();
+                play.stage.hand_moved(Some((hand.0 + aside, hand.1)), play.now);
+                play.wait(DT * 1.01);
+                strokes += usize::from(play.state() == State::Petted);
+                if strokes > 200 {
+                    break;
+                }
+            }
+            assert!(strokes > 200, "seed {seed}: {strokes}");
+            let stood = play.stage.placed.as_ref().map(|c| (c.x, c.y)).unwrap();
+            play.stage.hand_moved(None, play.now);
+            play.events.clear();
+            play.wait(120.0);
+            let cat = play.stage.placed.as_ref().unwrap();
+            assert!(play.events.len() > 3 && (cat.x, cat.y) != stood, "seed {seed}");
+            assert!(!play.went_through(State::Petted));
+        }
     }
 
     #[test]

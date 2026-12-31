@@ -210,6 +210,18 @@ impl Yarn {
         }
     }
 
+    /// Moves it aside, but not out of its circle
+    pub fn shove(&mut self, dx: f64, dz: f64) {
+        let (mut x, mut z) = (self.x + dx, self.z + dz);
+        if let Some([cx, cz, r]) = self.circle {
+            let away = |x: f64, z: f64| (x - cx).hypot(z - cz);
+            // It may already be out there, and then rolls back by itself
+            let k = (r.max(away(self.x, self.z)) / away(x, z).max(1e-6)).min(1.0);
+            (x, z) = (cx + (x - cx) * k, cz + (z - cz) * k);
+        }
+        (self.x, self.z) = (x, z);
+    }
+
     /// Moves it by hand
     pub fn carry(&mut self, x: f64, z: f64, dt: f64) {
         let (dx, dz) = (x - self.x, z - self.z);
@@ -452,6 +464,13 @@ mod tests {
             }
             assert!(yarn.is_still());
         }
+        // However hard the cat pushes, it slides along the edge
+        yarn.drop_at(400.0 + 148.0, 900.0);
+        for _ in 0..50 {
+            yarn.shove(5.0, 3.0);
+        }
+        let away = (yarn.x - 400.0).hypot(yarn.z - 900.0);
+        assert!(away < 150.1 && yarn.z > 920.0, "{away} {}", yarn.z);
         // Back on the page it rolls out of the circle again
         yarn.set_circle(None);
         yarn.push(1500.0, 0.0, 0.0);

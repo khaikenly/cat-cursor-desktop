@@ -12,6 +12,7 @@ use serde_json::{Map, Value};
 use crate::{
     coat::Fur,
     daylight::Daylight,
+    holiday::Holidays,
     island::{Bed, Corner},
 };
 
@@ -35,6 +36,9 @@ pub struct Settings {
     pub size: f64,
     /// Of the volume pill, 0 to 100
     pub volume: f64,
+    /// The cat lives on its island instead of following the mouse
+    #[serde(rename = "onIsland")]
+    pub on_island: bool,
     /// Where the island is
     pub island: Corner,
     /// 1 is made for the cat's size
@@ -42,6 +46,8 @@ pub struct Settings {
     pub island_size: f64,
     /// Day and night on the island
     pub daylight: Daylight,
+    /// Which holiday the island is decorated for
+    pub holidays: Holidays,
     /// Where the cat sleeps on the island
     pub bed: Bed,
     /// Keys this version doesn't know, kept when saving
@@ -59,9 +65,11 @@ impl Default for Settings {
             pause_in_games: true,
             size: 1.0,
             volume: 50.0,
+            on_island: false,
             island: Corner::default(),
             island_size: 1.0,
             daylight: Daylight::default(),
+            holidays: Holidays::default(),
             bed: Bed::default(),
             other: Map::new(),
         }
@@ -159,7 +167,9 @@ mod tests {
         let store = Store::load(f.clone());
         assert_eq!(store.get(), Settings::default());
         store.change(|s| (s.hotkey, s.pause_in_games, s.cat, s.size) = (Some("F2".into()), false, Fur::Orange, 1.5));
-        store.change(|s| (s.daylight, s.bed) = (Daylight::Night, Bed::House));
+        store.change(|s| {
+            (s.daylight, s.bed, s.on_island, s.holidays) = (Daylight::Night, Bed::House, true, Holidays::NewYear)
+        });
         assert_eq!(Store::load(f).get(), store.get());
         fs::remove_dir_all(d).unwrap();
     }

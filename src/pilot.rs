@@ -4,6 +4,7 @@
 
 use std::{
     collections::VecDeque,
+    f64::consts::TAU,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -56,6 +57,10 @@ pub struct Seen<'a> {
     pub yarn_speed: f64,
     /// How many bites are in the bowl
     pub food: u32,
+    /// Where on the floor the butterfly is, or flies over, if there is one
+    pub fly: Option<P>,
+    /// It sits on a flower
+    pub fly_rests: bool,
 }
 
 /// Something to do that takes a while
@@ -69,9 +74,11 @@ enum Act {
     Trick,
     Scratch,
     Eat,
+    /// Sneaks up to the butterfly and jumps at it
+    Stalk,
 }
 
-const ACTS: [(Act, f64); 8] = [
+const ACTS: [(Act, f64); 9] = [
     (Act::Stroll, 23.0),
     (Act::Hunt, 28.0),
     (Act::Carry, 10.0),
@@ -80,7 +87,19 @@ const ACTS: [(Act, f64); 8] = [
     (Act::Trick, 7.0),
     (Act::Scratch, 6.0),
     (Act::Eat, 7.0),
+    // Only when the butterfly sits where the cat can get to it
+    (Act::Stalk, 140.0),
 ];
+
+/// How far from the paws the butterfly may sit for the cat to jump at it, in
+/// cat units
+const PAW: f64 = 40.0;
+/// How far from it the cat holds still first
+const LURK: f64 = 58.0;
+/// How far to each side the cat shifts before it jumps, in cat units, and how
+/// often a second
+const WIGGLE: f64 = 5.0;
+const WIGGLES: f64 = 3.2;
 
 /// How far its feet stay from the bowl where it can, in cat units
 const CLEAR: f64 = 6.0;
@@ -104,6 +123,13 @@ enum Step {
         gap: f64,
         speed: f64,
     },
+    /// Up to this many cat units from the butterfly, wherever it flies
+    Stalk {
+        gap: f64,
+        speed: f64,
+    },
+    /// Shifts from side to side before it jumps
+    Wiggle(f64),
     Wait(f64),
     Scroll {
         seconds: f64,
@@ -137,6 +163,10 @@ pub struct Pilot {
     path: Path,
     /// The cat mustn't kick the yarn away
     careful: bool,
+    /// The cat sneaks up to the butterfly
+    stalking: bool,
+    /// Where to stalk the butterfly from, if the cat can get to it
+    prey: Option<P>,
     /// The cat has come to the island
     arrived: bool,
     last: [Option<Act>; 2],
@@ -162,6 +192,8 @@ impl Pilot {
             t: 0.0,
             path: Path::default(),
             careful: false,
+            stalking: false,
+            prey: None,
             arrived: false,
             last: [None; 2],
             tired: 0.3,
@@ -173,6 +205,11 @@ impl Pilot {
 
     pub fn is_careful(&self) -> bool {
         self.careful
+    }
+
+    /// Until it has jumped at the butterfly
+    pub fn is_stalking(&self) -> bool {
+        self.stalking
     }
 
     pub fn has_arrived(&self) -> bool {
@@ -188,7 +225,7 @@ impl Pilot {
     pub fn reset(&mut self) {
         self.steps.clear();
         (self.t, self.lift) = (0.0, 0.0);
-        (self.holding, self.careful) = (false, false);
+        (self.holding, self.careful, self.stalking) = (false, false, false);
     }
 
     /// Goes to the island from wherever it is
@@ -219,6 +256,7 @@ impl Pilot {
 
         if self.steps.is_empty() {
             self.arrived = true;
+            self.prey = stalk_from(seen, self.at);
             let act = if std::mem::take(&mut self.called) { Act::Eat } else { self.choose() };
             self.plan(act, seen);
         }
@@ -263,10 +301,11 @@ impl Pilot {
     fn choose(&mut self) -> Act {
         let Light { dusk, dark } = self.light;
         let weigh = |act: Act, weight: f64| {
-            let again =
-                self.last == [Some(act); 2] || (matches!(act, Act::Sleep | Act::Eat) && self.last[0] == Some(act));
+            let again = self.last == [Some(act); 2]
+                || (matches!(act, Act::Sleep | Act::Eat | Act::Stalk) && self.last[0] == Some(act));
             match act {
                 _ if again => 0.0,
+                Act::Stalk if self.prey.is_none() => 0.0,
                 Act::Sleep => weight * (0.2 + 2.0 * self.tired) * (1.0 + 0.9 * dark) * (1.0 - 0.6 * dusk),
                 Act::Eat => weight * 2.0 * self.hungry,
                 // What cats like best after a nap
@@ -288,6 +327,7 @@ impl Pilot {
 
     fn plan(&mut self, act: Act, seen: &Seen) {
         self.careful = matches!(act, Act::Hunt | Act::Carry);
+        self.stalking = act == Act::Stalk;
         if seen.island.is_in_house(seen.body) {
             // Through the door, not through the wall
             let to = seen.island.before_house();
@@ -387,6 +427,7 @@ impl Pilot {
                 self.steps.extend(steps);
             }
             Act::Eat => self.plan_meal(seen),
+            Act::Stalk => self.plan_stalk(),
             Act::Scratch => {
                 let speed = self.dice.within(60.0, 95.0);
                 self.steps.extend([
@@ -405,6 +446,37 @@ impl Pilot {
                     self.steps.push_back(Step::Wait(pause));
                 }
             }
+        }
+    }
+
+    /// Slower and slower, then a jump that comes too late
+    fn plan_stalk(&mut self) {
+        let Some(to) = self.prey else { return };
+        self.tired = (self.tired + 0.08).min(1.0);
+        self.steps.extend([
+            Step::Go { to, speed: self.dice.within(45.0, 65.0), bend: 0.0 },
+            Step::Wait(self.dice.within(0.5, 1.2)),
+            Step::Stalk { gap: self.dice.within(26.0, 34.0), speed: 26.0 },
+            Step::Wait(self.dice.within(0.3, 0.8)),
+            Step::Wiggle(self.dice.within(0.7, 1.1)),
+            Step::Wait(0.12),
+            Step::Stalk { gap: 3.0, speed: 330.0 },
+            Step::Now(Do::Press(Side::Both)),
+            Step::Wait(self.dice.within(0.6, 0.9)),
+        ]);
+        // Sometimes it runs after it
+        for _ in 0..self.dice.count(0, 2) {
+            let side = if self.dice.within(0.0, 1.0) < 0.5 { Side::Left } else { Side::Right };
+            self.steps.extend([
+                Step::Stalk { gap: 6.0, speed: self.dice.within(130.0, 190.0) },
+                Step::Now(Do::Press(side)),
+                Step::Wait(self.dice.within(0.4, 0.7)),
+            ]);
+        }
+        self.steps.push_back(Step::Wait(self.dice.within(0.8, 2.0)));
+        if self.dice.within(0.0, 1.0) < 0.35 {
+            let loud = self.dice.within(0.1, 0.4);
+            self.steps.extend([Step::Now(Do::Meow(loud)), Step::Wait(1.3)]);
         }
     }
 
@@ -442,7 +514,7 @@ impl Pilot {
         let island = seen.island;
         let mut to = (island.x, island.z);
         for _ in 0..12 {
-            let (s, c) = self.dice.within(0.0, std::f64::consts::TAU).sin_cos();
+            let (s, c) = self.dice.within(0.0, TAU).sin_cos();
             // The root spreads the places evenly over the floor
             let r = spread * island.r * self.dice.within(0.0, 1.0).sqrt();
             to = island.for_paws((island.x + r * c, island.z + r * s));
@@ -499,20 +571,25 @@ impl Pilot {
             }
             Step::Approach { gap, speed } => {
                 const LONGEST: f64 = 3.5;
-                let (dx, dz) = (self.at.0 - seen.yarn.0, self.at.1 - seen.yarn.1);
-                let away = dx.hypot(dz);
                 let gap = if gap == 0.0 { 0.0 } else { gap + seen.yarn_radius };
-                let k = if away < 1.0 { 0.0 } else { (gap / away).min(1.0) };
-                let goal = beside_yarn(seen, (dx * k, dz * k));
-                let left = (goal.0 - self.at.0).hypot(goal.1 - self.at.1);
-                if left > 1e-6 {
-                    let next = round_things(seen, self.at, goal);
-                    let (dx, dz) = (next.0 - self.at.0, next.1 - self.at.1);
-                    let by = (speed * seen.cat).min(left * 7.0 + 12.0) * smooth(self.t, -0.05, 0.25) * dt;
-                    let k = (by / dx.hypot(dz).max(1e-6)).min(1.0);
-                    self.at = (self.at.0 + dx * k, self.at.1 + dz * k);
+                let there = self.approach(seen.yarn, gap, speed, dt, seen);
+                (there && seen.yarn_speed < 110.0) || self.t >= LONGEST
+            }
+            Step::Stalk { gap, speed } => {
+                // Once it's in the air, the cat soon gives up
+                let longest = if self.stalking { 3.5 } else { 0.9 };
+                let there = seen.fly.is_none_or(|fly| self.approach(fly, gap * seen.cat, speed, dt, seen));
+                there || self.t >= longest
+            }
+            Step::Wiggle(seconds) => {
+                if let Some(fly) = seen.fly {
+                    let (dx, dz) = (fly.0 - self.at.0, fly.1 - self.at.1);
+                    let turns = TAU * WIGGLES;
+                    let by = WIGGLE * seen.cat * turns * (self.t * turns).cos() * dt;
+                    let k = by / dx.hypot(dz).max(1e-6);
+                    self.at = (self.at.0 - dz * k, self.at.1 + dx * k);
                 }
-                (left < 3.0 && seen.yarn_speed < 110.0) || self.t >= LONGEST
+                self.t >= seconds
             }
             Step::Wait(seconds) => self.t >= seconds,
             Step::Scroll { seconds, way } => {
@@ -528,6 +605,7 @@ impl Pilot {
             }
             Step::Now(what) => {
                 match what {
+                    Do::Press(_) => self.stalking = false,
                     Do::TakeYarn => self.holding = true,
                     Do::DropYarn => self.holding = false,
                     _ => {}
@@ -536,6 +614,24 @@ impl Pilot {
                 true
             }
         }
+    }
+
+    /// A bit nearer to what's there, up to this gap; returns whether it's as
+    /// near as it can get
+    fn approach(&mut self, what: P, gap: f64, speed: f64, dt: f64, seen: &Seen) -> bool {
+        let (dx, dz) = (self.at.0 - what.0, self.at.1 - what.1);
+        let away = dx.hypot(dz);
+        let k = if away < 1.0 { 0.0 } else { (gap / away).min(1.0) };
+        let goal = beside(seen, what, (dx * k, dz * k));
+        let left = (goal.0 - self.at.0).hypot(goal.1 - self.at.1);
+        if left > 1e-6 {
+            let next = round_things(seen, self.at, goal);
+            let (dx, dz) = (next.0 - self.at.0, next.1 - self.at.1);
+            let by = (speed * seen.cat).min(left * 7.0 + 12.0) * smooth(self.t, -0.05, 0.25) * dt;
+            let k = (by / dx.hypot(dz).max(1e-6)).min(1.0);
+            self.at = (self.at.0 + dx * k, self.at.1 + dz * k);
+        }
+        left < 3.0
     }
 }
 
@@ -547,11 +643,17 @@ fn on_curve([from, by, to]: [P; 3], k: f64) -> P {
 /// How close the cat's feet come to the bowl or the house on this way, in cat
 /// units. The body is drawn along behind the paws.
 fn walks_clear(seen: &Seen, way: [P; 3]) -> f64 {
-    const PARTS: u32 = 30;
-    let mut body = seen.body;
-    let mut nearest = f64::MAX;
     // Not the house if it goes in or out
-    let visits = seen.island.is_in_house(way[0]) || seen.island.is_in_house(way[2]) || seen.island.is_in_house(body);
+    let visits =
+        seen.island.is_in_house(way[0]) || seen.island.is_in_house(way[2]) || seen.island.is_in_house(seen.body);
+    walk(seen, seen.body, way, visits).0.min(seen.island.rests_clear(way[2], visits))
+}
+
+/// The same, but without looking how the cat stands in the end; also returns
+/// where its body is then
+fn walk(seen: &Seen, mut body: P, way: [P; 3], visits: bool) -> (f64, P) {
+    const PARTS: u32 = 30;
+    let mut nearest = f64::MAX;
     for i in 1..=PARTS {
         let mouse = on_curve(way, f64::from(i) / f64::from(PARTS));
         let (dx, dz) = (body.0 - mouse.0, body.1 - mouse.1);
@@ -559,18 +661,41 @@ fn walks_clear(seen: &Seen, way: [P; 3]) -> f64 {
         body = (mouse.0 + dx * k, mouse.1 + dz * k);
         nearest = nearest.min(seen.island.clear(body, mouse, visits));
     }
-    nearest.min(seen.island.rests_clear(way[2], visits))
+    (nearest, body)
 }
 
-/// Where the mouse goes to be this far from the yarn, on another side of it if
+/// Where the cat can sneak up to the butterfly from, while that sits on a
+/// flower, without standing in the bowl or the house then or after its jump
+fn stalk_from(seen: &Seen, at: P) -> Option<P> {
+    let fly = seen.fly.filter(|_| seen.fly_rests)?;
+    let end = seen.island.for_paws(fly);
+    if (end.0 - fly.0).hypot(end.1 - fly.1) > PAW * seen.cat || seen.island.rests_clear(end, false) < CLEAR {
+        return None;
+    }
+    // From the side where the cat is, if it can
+    let near = (seen.body.0 - fly.0).atan2(seen.body.1 - fly.1);
+    let sides = [0.0, 0.4, -0.4, 0.8, -0.8, 1.2, -1.2, 1.7, -1.7, 2.3, -2.3, 3.1];
+    let straight = |a: P, b: P| [a, ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0), b];
+    sides.into_iter().find_map(|side| {
+        let (s, c) = (near + side).sin_cos();
+        let from = seen.island.for_paws((fly.0 + LURK * seen.cat * s, fly.1 + LURK * seen.cat * c));
+        let far = (from.0 - end.0).hypot(from.1 - end.1);
+        // It may walk round things on its way there
+        let (_, body) = walk(seen, seen.body, straight(at, from), false);
+        let (clear, _) = walk(seen, body, straight(from, end), false);
+        (far > 0.6 * LURK * seen.cat && clear >= CLEAR && seen.island.rests_clear(from, false) >= CLEAR).then_some(from)
+    })
+}
+
+/// Where the mouse goes to be this far from something, on another side of it if
 /// the cat would stand in the bowl or in a wall
-fn beside_yarn(seen: &Seen, (x, z): P) -> P {
+fn beside(seen: &Seen, what: P, (x, z): P) -> P {
     let behind = 1.0 + REACH * seen.cat / x.hypot(z).max(1e-6);
     let sides = [0.0, 0.4, -0.4, 0.8, -0.8, 1.2, -1.2, 1.7, -1.7, 2.3, -2.3].map(|a: f64| {
         let (s, c) = a.sin_cos();
         let (x, z) = (x * c - z * s, x * s + z * c);
-        let mouse = seen.island.for_paws((seen.yarn.0 + x, seen.yarn.1 + z));
-        (mouse, (seen.yarn.0 + x * behind, seen.yarn.1 + z * behind))
+        let mouse = seen.island.for_paws((what.0 + x, what.1 + z));
+        (mouse, (what.0 + x * behind, what.1 + z * behind))
     });
     let free = sides.iter().find(|(mouse, body)| seen.island.clear(*body, *mouse, false) >= CLEAR);
     free.unwrap_or(&sides[0]).0
@@ -604,11 +729,12 @@ fn trick(clip: Clip) -> [Step; 2] {
     [Step::Now(Do::Trick(clip)), Step::Wait(clip.seconds() + 0.5)]
 }
 
-/// Random numbers (xorshift); good enough to decide what a cat does
-struct Dice(u64);
+/// Random numbers (xorshift); good enough to decide what a cat or a butterfly
+/// does
+pub struct Dice(pub u64);
 
 impl Dice {
-    fn within(&mut self, from: f64, to: f64) -> f64 {
+    pub fn within(&mut self, from: f64, to: f64) -> f64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -618,7 +744,7 @@ impl Dice {
     }
 
     /// `to` is included
-    fn count(&mut self, from: u32, to: u32) -> u32 {
+    pub fn count(&mut self, from: u32, to: u32) -> u32 {
         self.within(f64::from(from), f64::from(to) + 1.0) as u32
     }
 }
@@ -654,8 +780,12 @@ mod tests {
         assert!(!acts.windows(2).any(|a| a == [Act::Sleep; 2]));
         for (act, weight) in ACTS {
             let share = acts.iter().filter(|a| **a == act).count() as f64 / 30.0;
+            let weight = if act == Act::Stalk { 0.0 } else { weight };
             assert!((share - weight).abs() < 8.0, "{act:?}: {share}%");
         }
+        pilot.prey = Some((0.0, 0.0));
+        let stalks = (0..1000).filter(|_| pilot.choose() == Act::Stalk).count();
+        assert!((300..480).contains(&stalks), "{stalks}");
     }
 
     #[test]

@@ -4,12 +4,12 @@
 
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, RECT},
+        Foundation::{HWND, LPARAM, POINT, RECT},
         Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
         UI::WindowsAndMessaging::{
-            EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongW, GetWindowRect, HWND_BOTTOM, HWND_NOTOPMOST,
-            HWND_TOPMOST, IsWindowVisible, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WS_EX_LAYERED,
-            WS_EX_TOPMOST,
+            EnumWindows, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetWindowLongW, GetWindowRect, HWND_BOTTOM,
+            HWND_NOTOPMOST, HWND_TOPMOST, IsWindowVisible, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+            WS_EX_LAYERED, WS_EX_TOPMOST, WindowFromPoint,
         },
     },
     core::BOOL,
@@ -69,6 +69,13 @@ fn seen(window: HWND) -> Option<Seen> {
     let class = String::from_utf16_lossy(&class[..length]);
     let desktop = class == "Progman" || class == "WorkerW";
     (area[0] < area[2] && area[1] < area[3]).then(|| Seen { area, layered: has(window, WS_EX_LAYERED.0), desktop })
+}
+
+/// Whether the desktop is what the mouse touches at this point of the screen.
+/// Our own windows let it through.
+pub fn is_open_at(x: i32, y: i32) -> bool {
+    let window = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
+    seen(window).is_some_and(|s| s.desktop)
 }
 
 /// Whether `ours` are where they belong and can be seen in `area`

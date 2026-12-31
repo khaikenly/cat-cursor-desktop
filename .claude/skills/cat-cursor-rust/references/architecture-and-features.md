@@ -4,6 +4,7 @@
 - [Threads](#threads)
 - [How a frame is made](#how-a-frame-is-made)
 - [Design](#design)
+- [Petting](#petting)
 - [Add a cat](#add-a-cat)
 - [Add something the cat does on the island](#add-something-the-cat-does-on-the-island)
 - [Add a setting](#add-a-setting)
@@ -14,17 +15,21 @@
 |---|---|---|
 | The cat | Walks and runs after the mouse, swats on clicks, rolls when scrolling, gets dizzy or purrs when the mouse is shaken, meows, naps | `src/cat.rs`, `src/clips.rs`, `src/shake.rs` |
 | Coats | Black, orange striped, brown tabby, grey tabby, calico | `src/coat.rs`, `src/patches.rs` |
+| Petting | Moving the mouse to and fro on the cat makes it purr with hearts, on the island too | `src/petting.rs` |
 | Yarn | Rolls, bounces and drags its thread; the cat pushes and carries it | `src/yarn.rs` |
 | Files | The cat holds a file dragged on the desktop or in File Explorer | `src/probe.rs`, `src/stage.rs` |
-| Island | A place in a corner of the desktop where the cat lives by itself, with day and night | `src/island.rs`, `src/daylight.rs`, `src/pilot.rs`, `src/desktop.rs` |
+| Island | A place in a corner of the desktop where the cat lives by itself, with day and night, a butterfly and fireflies | `src/island.rs`, `src/daylight.rs`, `src/butterfly.rs`, `src/pilot.rs`, `src/desktop.rs` |
+| Holidays | The island is decorated for New Year, Tết, Halloween and Christmas, with fireworks on new year's nights | `src/holiday.rs`, `src/decor.rs`, `src/fireworks.rs` |
 | Sound | Meows, purring, sleeping, pats and rolling, each cat with its own pitch | `src/sound.rs` |
 | Volume keys | The cat meows and a toy volume pill shows | `src/volume.rs` |
-| Games | The cat hides while a game or a full-screen app is in front | `src/games.rs` |
+| Games | The cat hides while a game or a full-screen app is in front; its layers are gone, nothing is drawn, nothing hooks the mouse, and the hotkey is released (`App::yield_hotkey`), as games use the same keys | `src/games.rs` |
 | App | Tray icon and menu, hotkey, starting with Windows, one copy at a time | `src/main.rs`, `src/tray.rs`, `src/recorder.rs`, `src/autostart.rs` |
 
 The hotkey sends the cat to its island and back; if the cat is hidden, it shows the
 cat first. Clicking the tray icon hides or shows the cat. Settings are in
-`%APPDATA%\cat-native\settings.json`.
+`%APPDATA%\cat-native\settings.json`. `Settings::on_island` is the only record of where
+the cat lives; it's saved at once, so `App::start` can bring the island back even after
+the computer was cut off. A hidden cat isn't saved: it shows again at the next start.
 
 ## Threads
 
@@ -62,7 +67,19 @@ told.
   window and below every app. It looks again every 0.25 s, and at once when another
   window becomes the active one (`Msg::Front`), because "Show desktop"
   changes the order. On its way to the island, the cat still runs above the apps.
-- **Nothing hooks the mouse** while the cat is hidden, paused or on its island.
+- **Nothing hooks the mouse** while the cat is hidden, paused or on its island. To feel
+  a hand there, `Renderer::feel_hand` asks for the pointer each frame it draws, and
+  only when the desktop is what the mouse touches at that point.
+
+## Petting
+
+The cat runs to the mouse, so the mouse could never reach its body. When the cat rests
+and the mouse moves slowly from its paws towards its body, `Petting` takes it for a hand:
+`Stage` stops passing the mouse on to `Cat`, which stays where it is. One pass across, a
+fast mouse or one that rests on the cat ends that, and the cat follows as usual. To and
+fro, it becomes `State::Petted`. The pose is laid over whatever the cat does, so a
+sleeping cat isn't woken. While touched, it neither turns nor lies down, or it would slip
+away from under the hand. On the island the pilot pauses and then goes on.
 
 ## Add a cat
 
@@ -88,7 +105,7 @@ to **all** defaults. Tell people who might go back.
    simulated hours for each of six combinations of corner, cat size and island size.
 
 The acts now are strolling, hunting the yarn, carrying it, sitting, sleeping on the
-cushion, tricks, eating, and scratching the board, mostly right after a nap. An act never comes
+cushion, tricks, eating, stalking the butterfly, and scratching the board, mostly right after a nap. An act never comes
 three times in a row, and the cat gets sleepier the more it plays. A paw that hits the
 board sends `Event::Scratch` instead of `Event::Hit`: bits of card fly instead of rings.
 
@@ -99,7 +116,7 @@ again just when that changes. `clips::eat` is laid over the standing pose, like 
 so the recorded clips stay as they are. Without food the cat sits down and meows. The
 cat eats from `Island::at_bowl`, beside the bowl: its feet stay on the grass and only
 the head is over the food. Elsewhere the pilot goes round the bowl (`walks_clear`,
-`beside_yarn`, `round_things`), and a test keeps the feet out of it 97% of the time. The
+`beside`, `round_things`), and a test keeps the feet out of it 97% of the time. The
 yarn rolls away from the bowl (`Yarn::leave_things`). A new island has a full bowl.
 
 **Day and night.** `Daylight::now` turns the local time into a `Light`: `dusk` and
@@ -109,7 +126,29 @@ sets the goal and `Stage` fades to it. `shine` in `island.rs` recolours the fini
 drawing, and leaves what's near the lantern bright. Give a new thing on the island its
 daytime colours and draw it before `shine`. The cat and the yarn keep their colours, so
 that a black cat stays easy to see. `Pilot::choose` weighs naps and play by the light.
-Nothing on the island may flicker or twinkle: that would paint it every frame.
+Nothing in the island's own drawing may flicker or twinkle: that would paint all of it
+every frame. What moves gets a small layer, like the butterfly.
+
+**Butterfly and fireflies.** `Butterfly` flies between random places and rests on
+`Island::flowers`, the ones nothing stands on. By night the same thing is drawn as three
+fireflies, so the cat treats both alike. It's painted every frame, on its own small layer
+in front of the cat, or among the marks when it's behind the cat, so no window changes
+its place. `Act::Stalk` can only be chosen while it rests where `stalk_from` finds a way
+that keeps the cat's feet out of the bowl and the house. Until the cat jumps
+(`Pilot::is_stalking`) the butterfly waits; `Do::Press` startles it, and it's always up
+before the paws land. It also flies off when the cat walks by. With reduced motion there
+is none.
+
+**Holidays.** `Holidays::now` turns the local date into a `Party`: the holiday and how
+many fireworks there are. The dates of Tết are a table up to 2060, worked out for the
+time in Vietnam; extend it rather than using the Chinese new year, which is sometimes a
+day later. `Island::holiday` is part of the island, so it's painted once. In `decor.rs`,
+`draw_ground`, `draw_crown` and `draw_foot` run before `shine` and get dark at night;
+`draw_glow` runs after it, for what shines by itself. What sticks out from the island
+belongs in `outlines` too, or it has no white rim. Things stand at the tree's foot,
+where the cat's paws don't reach. The fireworks have a layer of their own, the lowest
+one, so they are behind the island; it's only used while there are some, and only when
+it's dark.
 
 **Beds.** `settings.bed` is a cushion or a cardboard house, both drawn as part of the
 island. The cat is on a layer above the island, so while `Stage::indoors` is true,

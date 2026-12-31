@@ -101,6 +101,8 @@ pub enum State {
     Stretch,
     Meow,
     Eat,
+    /// Enjoys being stroked
+    Petted,
 }
 
 /// A mouse position in page pixels
@@ -185,6 +187,18 @@ struct Meal {
     /// How far the head is down
     strength: f64,
     clock: f64,
+}
+
+/// Being stroked
+#[derive(Default)]
+struct Petted {
+    /// There's a hand on it, which may only rest or pass by
+    touched: bool,
+    on: bool,
+    strength: f64,
+    clock: f64,
+    /// Where the hand is, from -1 on the left of the screen to 1
+    side: f64,
 }
 
 struct Meow {
@@ -384,6 +398,7 @@ pub struct Cat {
     grab: Option<Grab>,
     meow: Option<Meow>,
     meal: Meal,
+    petted: Petted,
     scroll: Scroll,
 
     shown: Values,
@@ -497,6 +512,7 @@ impl Cat {
             grab: None,
             meow: None,
             meal: Meal::default(),
+            petted: Petted::default(),
             scroll: Scroll { way: 1.0, until: NEVER, ..Default::default() },
             shown,
             shown_before: shown,
@@ -701,6 +717,15 @@ impl Cat {
         self.turn = Some(Turn { to: yaw, speed: 120.0 / REACH });
     }
 
+    /// Holds still under a hand while it's `touched`, and enjoys one on this
+    /// side of its head, from -1 to 1
+    pub fn pet(&mut self, touched: bool, side: Option<f64>) {
+        (self.petted.touched, self.petted.on) = (touched, side.is_some());
+        if let Some(side) = side {
+            self.petted.side = side;
+        }
+    }
+
     /// The point it follows, in page pixels
     pub fn mouse(&self) -> (f64, f64) {
         (self.mouse.x, self.mouse.y)
@@ -884,13 +909,17 @@ impl Cat {
 
         let mouse = self.on_floor(mouse_px.0, mouse_px.1);
         let (target, mouse, paws) = self.aim(dt, mouse);
+        if self.petted.touched {
+            // It may sit down, but doesn't slip away by lying down
+            self.still = self.still.min(1.5);
+        }
         let calm = self.action.clip == Clip::Idle
             && self.gait == Clip::Idle
             && self.grab.is_none()
             && self.paw.is_none()
             && self.dash.is_none()
             && self.hold == 0.0;
-        if calm && self.turn.is_none() && self.still > if self.loading { 0.2 } else { 0.5 } {
+        if calm && self.turn.is_none() && !self.petted.touched && self.still > if self.loading { 0.2 } else { 0.5 } {
             let to = self.resting_yaw();
             if wrap(to - self.yaw).abs() > 0.25 {
                 self.turn = Some(Turn { to, speed: 95.0 / REACH });
@@ -919,6 +948,7 @@ impl Cat {
         self.apply_grab(&mut p, dt, paws);
         self.apply_meow(&mut p, dt);
         self.apply_meal(&mut p, dt);
+        self.apply_petting(&mut p, dt);
         let held: &[usize] = match (&self.paw, &self.grab) {
             (Some(paw), _) => paw.side.legs(),
             (None, Some(grab)) if grab.strength > 0.02 => Side::Both.legs(),
@@ -966,6 +996,8 @@ impl Cat {
                     return State::Meow;
                 } else if self.meal.on && clip == Clip::Idle && self.gait == Clip::Idle {
                     return State::Eat;
+                } else if self.petted.on && self.can_enjoy() {
+                    return State::Petted;
                 } else if matches!(clip, Clip::Purr360 | Clip::Roll) {
                     clip
                 } else if self.loading {
@@ -1585,6 +1617,29 @@ impl Cat {
         p.eyes.open = p.eyes.open.min(mix(1.0, 0.5, meal.strength));
     }
 
+    /// Resting, so it can be stroked
+    fn can_enjoy(&self) -> bool {
+        self.action.is_resting() || (self.action.clip == Clip::Idle && self.gait == Clip::Idle)
+    }
+
+    fn apply_petting(&mut self, p: &mut Pose, dt: f64) {
+        let enjoys = self.petted.on && self.can_enjoy();
+        let (yaw, still) = (self.yaw, self.reduced_motion);
+        let petted = &mut self.petted;
+        petted.strength += (f64::from(u8::from(enjoys)) - petted.strength) * ease(dt, 0.16);
+        if petted.strength < 0.004 {
+            (petted.strength, petted.clock) = (0.0, 0.0);
+            return;
+        }
+        petted.clock += dt;
+        let up = if matches!(self.action.clip, Clip::LieDown | Clip::Sleep) { 0.0 } else { 1.0 };
+        clips::petted(p, petted.strength, if still { 0.0 } else { petted.clock }, petted.side * yaw.cos(), up);
+        if !still {
+            p.fx.purr = p.fx.purr.max(petted.strength);
+            p.fx.hearts = p.fx.hearts.max(petted.strength * smooth(petted.clock, 0.4, 1.2));
+        }
+    }
+
     /// Carries the difference to the pose shown before into the new clip
     fn apply_blend(&mut self, p: &mut Pose, dt: f64) {
         let mut values = p.values();
@@ -1888,6 +1943,7 @@ mod tests {
             State::Stretch => "stretch".into(),
             State::Meow => "meow".into(),
             State::Eat => "eat".into(),
+            State::Petted => "petted".into(),
             State::Doing(clip) => {
                 let name = format!("{clip:?}");
                 name[..1].to_lowercase() + &name[1..]

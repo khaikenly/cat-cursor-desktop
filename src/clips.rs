@@ -963,6 +963,28 @@ pub fn eat(clock: f64) -> Pose {
     })
 }
 
+/// Enjoys being stroked, on top of any resting pose. `side` is where the hand
+/// is, from its right (-1) to its left; `up` is 0 when it lies down.
+pub fn petted(p: &mut Pose, strength: f64, clock: f64, side: f64, up: f64) {
+    let k = strength.clamp(0.0, 1.0);
+    // Rubs its head against the hand
+    let nuzzle = sin(clock * 0.62);
+    let lifted = k * mix(0.25, 1.0, up);
+    p.chest.y += 1.4 * lifted;
+    p.head.y += (3.0 + 1.3 * nuzzle) * lifted;
+    p.head.x += (2.6 * side + 0.8 * nuzzle) * lifted;
+    p.head.pitch -= 10.0 * DEG * lifted;
+    p.head.roll -= (11.0 * side + 4.0 * nuzzle) * DEG * lifted;
+    p.chest.roll -= 3.0 * side * DEG * lifted;
+    for ear in &mut p.ears {
+        ear.pitch += 13.0 * DEG * k;
+        ear.splay += 9.0 * DEG * k;
+    }
+    p.tail.curl_side += 12.0 * DEG * k * sin(clock * 0.4);
+    p.eyes.happy = p.eyes.happy.max(smooth(strength, 0.25, 0.7));
+    p.fx.zzz *= 1.0 - k;
+}
+
 pub const MEOW_SECONDS: f64 = 1.1;
 /// The mouth is open from here
 pub const MEOW_UP: f64 = 0.17;

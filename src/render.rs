@@ -23,6 +23,7 @@ use crate::{
     desktop,
     display::{self, Display},
     draw::Place,
+    holiday::Holidays,
     island::{Bed, Corner, Island},
     math::smooth,
     mouse::{Event, Kind},
@@ -54,6 +55,7 @@ pub enum Msg {
     /// Fills the bowl on the island
     Feed,
     Daylight(Daylight),
+    Holidays(Holidays),
     /// Where the cat sleeps on the island
     Bed(Bed),
     /// Another window became the active one, maybe the desktop
@@ -102,10 +104,13 @@ fn refresh_near(now: Instant) -> Option<Instant> {
 
 /// From the lowest to the highest, except that the yarn may be behind the cat
 struct Layers {
+    fireworks: Layer,
     island: Layer,
     marks: Layer,
     yarn: Layer,
     cat: Layer,
+    /// Only while it's in front of the cat
+    butterfly: Layer,
     volume: Layer,
     badge: Layer,
     yarn_in_front: bool,
@@ -122,10 +127,12 @@ struct Layers {
 impl Layers {
     fn new() -> windows::core::Result<Self> {
         let layers = Self {
+            fireworks: Layer::new()?,
             island: Layer::new()?,
             marks: Layer::new()?,
             yarn: Layer::new()?,
             cat: Layer::new()?,
+            butterfly: Layer::new()?,
             volume: Layer::new()?,
             badge: Layer::new()?,
             yarn_in_front: false,
@@ -143,7 +150,9 @@ impl Layers {
     fn on(&self, desktop: bool) -> Vec<&Layer> {
         let (yarn, cat) = ((&self.yarn, self.yarn_low), (&self.cat, self.cat_low));
         let (low, high) = if self.yarn_in_front { (cat, yarn) } else { (yarn, cat) };
-        [(&self.island, true), (&self.marks, self.cat_low), low, high, (&self.volume, false), (&self.badge, false)]
+        let (island, butterfly) = ((&self.island, true), (&self.butterfly, true));
+        let marks = (&self.marks, self.cat_low);
+        [(&self.fireworks, true), island, marks, low, high, butterfly, (&self.volume, false), (&self.badge, false)]
             .into_iter()
             .filter(|(_, is_low)| *is_low == desktop)
             .map(|(layer, _)| layer)
@@ -185,6 +194,7 @@ struct Renderer {
     /// An app hides the island, so there's nothing to draw
     covered: bool,
     daylight: Daylight,
+    holidays: Holidays,
     store: Arc<Store>,
     saved_volume: f64,
     sound: Sender<sound::Msg>,
@@ -219,6 +229,7 @@ pub fn run(messages: &Receiver<Msg>, store: Arc<Store>, sound: Sender<sound::Msg
         look_soon_until: 0.0,
         covered: false,
         daylight: settings.daylight,
+        holidays: settings.holidays,
         store,
         saved_volume: settings.volume,
         sound,
@@ -317,11 +328,15 @@ impl Renderer {
             Msg::Feed => self.stage.feed(),
             Msg::Daylight(daylight) => {
                 self.daylight = daylight;
-                self.stage.set_light(daylight.now());
+                self.look_at_clock();
+            }
+            Msg::Holidays(holidays) => {
+                self.holidays = holidays;
+                self.look_at_clock();
             }
             Msg::Bed(bed) => self.stage.set_bed(bed),
             Msg::Home(Some((corner, size))) => {
-                self.stage.set_light(self.daylight.now());
+                self.look_at_clock();
                 self.stage.go_home(corner, size, pilot::seed(), seconds(Instant::now()));
             }
             Msg::Home(None) => {
@@ -329,6 +344,11 @@ impl Renderer {
                 self.go_to_mouse();
             }
         }
+    }
+
+    fn look_at_clock(&mut self) {
+        self.stage.set_light(self.daylight.now());
+        self.stage.set_party(self.holidays.now());
     }
 
     fn tell(&self, message: sound::Msg) {
@@ -424,7 +444,19 @@ impl Renderer {
         }
     }
 
+    /// On the island nothing hooks the mouse, so this looks where it is
+    fn feel_hand(&mut self, now: f64) {
+        let hand = display::cursor().and_then(|(x, y)| {
+            let at = self.display.to_page(x, y);
+            (self.stage.is_near_cat(at.0, at.1) && desktop::is_open_at(x, y)).then_some(at)
+        });
+        self.stage.hand_moved(hand, now);
+    }
+
     fn frame(&mut self, dt: f64, now: f64) {
+        if self.stage.has_arrived() {
+            self.feel_hand(now);
+        }
         for event in self.stage.update(dt, now) {
             self.tell(sound::Msg::Event(event));
         }
@@ -441,7 +473,7 @@ impl Renderer {
         }
         if now >= self.look_at {
             self.look_at = now + self.look_wait();
-            self.stage.set_light(self.daylight.now());
+            self.look_at_clock();
             self.look_around();
         }
         let due = self.raise_at.len();
@@ -457,6 +489,7 @@ impl Renderer {
         let zoom = display.scale;
         let on_page = Place { x: 0.0, y: 0.0, scale: zoom };
 
+        layers.fireworks.show(&self.stage.draw_fireworks().list, on_page, display)?;
         if let Some((island, shown)) = self.stage.island() {
             let shown = smooth(shown, 0.0, 1.0);
             layers.island.set_look(shown, ((1.0 - shown) * 26.0 * zoom) as i32)?;
@@ -470,7 +503,12 @@ impl Renderer {
             layers.island.hide();
         }
 
-        layers.marks.show(&self.stage.marks().list, on_page, display)?;
+        // Behind the cat, the butterfly is among the marks
+        let (mut marks, mut butterfly) = (self.stage.marks(), self.stage.draw_butterfly());
+        if self.stage.is_butterfly_behind() {
+            marks.list.append(&mut butterfly.list);
+        }
+        layers.marks.show(&marks.list, on_page, display)?;
 
         let still = self.stage.yarn.is_still();
         let paint_yarn = self.stage.shows_yarn() && !(still && layers.yarn_still);
@@ -499,6 +537,7 @@ impl Renderer {
         }
         shown?;
 
+        layers.butterfly.show(&butterfly.list, on_page, display)?;
         layers.volume.show(&self.stage.volume.draw(height).list, on_page, display)?;
         match &self.badge {
             Some(badge) => layers.badge.show(&badge.draw(now).list, on_page, display)?,

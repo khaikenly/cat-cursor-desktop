@@ -4,16 +4,20 @@
 
 mod autostart;
 mod badge;
+mod butterfly;
 mod cat;
 mod clips;
 mod coat;
 mod daylight;
+mod decor;
 mod desktop;
 mod display;
 mod draw;
 mod effects;
 mod face;
+mod fireworks;
 mod games;
+mod holiday;
 mod island;
 mod keys;
 mod math;
@@ -21,6 +25,7 @@ mod mouse;
 mod ops;
 mod painter;
 mod patches;
+mod petting;
 mod pilot;
 mod pose;
 mod probe;
@@ -95,8 +100,6 @@ struct App {
     sound: Sender<sound::Msg>,
     /// The user's choice
     visible: Cell<bool>,
-    /// The cat lives on its island instead of following the mouse
-    home: Cell<bool>,
     /// The cat is on the screen
     shown: Cell<bool>,
     games: RefCell<games::Watch>,
@@ -138,27 +141,39 @@ impl App {
         self.set_visible(!self.visible.get());
     }
 
-    /// Sends the cat to its island or back to the mouse
+    fn is_home(&self) -> bool {
+        self.store.get().on_island
+    }
+
+    /// Sends the cat to its island or back to the mouse. It's still there the
+    /// next time the app starts.
     fn set_home(&self, on: bool) {
-        self.home.set(on);
+        if self.is_home() != on {
+            self.store.change(|s| s.on_island = on);
+        }
         let settings = self.store.get();
         self.tell(Msg::Home(on.then_some((settings.island, settings.island_size))));
         self.apply();
     }
 
+    /// Shows the cat where it was when the app closed
+    fn start(&self) {
+        if self.is_home() { self.set_home(true) } else { self.apply() }
+    }
+
     fn change_island(&self, change: impl FnOnce(&mut Settings)) {
         self.store.change(change);
-        if self.home.get() {
+        if self.is_home() {
             self.set_home(true);
         }
     }
 
     /// A hidden cat comes back first
     fn on_hotkey(&self) {
-        if self.visible.get() { self.set_home(!self.home.get()) } else { self.set_visible(true) }
+        if self.visible.get() { self.set_home(!self.is_home()) } else { self.set_visible(true) }
     }
 
-    /// Brings the cat, the mouse hook and the watch for games in line with
+    /// Brings the cat, the mouse hook, the hotkey and the watch for games in line with
     /// what the user chose and what's in front. While the cat is hidden,
     /// paused or on its island, nothing hooks the mouse.
     fn apply(&self) {
@@ -169,13 +184,14 @@ impl App {
             self.paused_for.take();
         }
         let shown = self.visible.get() && self.paused_for.borrow().is_none();
-        let active = shown && !self.home.get();
+        let active = shown && !self.is_home();
         if self.active.swap(active, Ordering::Relaxed) != active {
             self.hooks.replace(active.then(mouse::Hooks::new));
         }
         if self.shown.replace(shown) != shown {
             self.tell(Msg::Visible(shown));
         }
+        self.yield_hotkey();
         self.icon.set_tooltip(&self.tooltip());
     }
 
@@ -195,6 +211,16 @@ impl App {
         match self.store.get().hotkey.filter(|_| self.hotkey_active.get()) {
             Some(hotkey) => format!("Cat cursor ({} for the island)", keys::display(&hotkey)),
             None => "Cat cursor".into(),
+        }
+    }
+
+    /// A game may use the same key, so it gets it while it's in front
+    fn yield_hotkey(&self) {
+        let paused = self.paused_for.borrow().is_some();
+        if paused {
+            self.release_hotkey();
+        } else if !self.hotkey_active.get() && self.recorder.get().is_none() {
+            self.register_hotkey();
         }
     }
 
@@ -244,9 +270,9 @@ impl App {
         let view = tray::View {
             settings: &settings,
             visible: self.visible.get(),
-            home: self.home.get(),
             paused_for: paused_for.as_deref(),
-            hotkey_active: self.hotkey_active.get(),
+            // Only given up for now
+            hotkey_active: self.hotkey_active.get() || paused_for.is_some(),
             recording: self.recorder.get().is_some(),
             autostart: PACKAGED.then(autostart::is_on),
         };
@@ -276,12 +302,12 @@ impl App {
             }
             Command::ResetSize => self.set_size(Some(1.0)),
             Command::Island => {
-                self.set_home(!self.home.get());
+                self.set_home(!self.is_home());
                 // Otherwise nothing would seem to happen
                 self.set_visible(true);
             }
             Command::Feed => {
-                if !self.home.get() {
+                if !self.is_home() {
                     self.set_home(true);
                 }
                 self.set_visible(true);
@@ -291,6 +317,10 @@ impl App {
             Command::IslandBigger | Command::IslandSmaller => self.change_island(|s| {
                 s.island_size = s.next_island_size(command == Command::IslandBigger).unwrap_or(s.island_size);
             }),
+            Command::Holidays(holidays) => {
+                self.store.change(|s| s.holidays = holidays);
+                self.tell(Msg::Holidays(holidays));
+            }
             Command::Daylight(daylight) => {
                 self.store.change(|s| s.daylight = daylight);
                 self.tell(Msg::Daylight(daylight));
@@ -388,7 +418,7 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
 /// "Show desktop" puts the desktop above the island, which then goes back up
 unsafe extern "system" fn on_front(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
     with_app(|app| {
-        if app.home.get() && app.shown.get() {
+        if app.is_home() && app.shown.get() {
             app.tell(Msg::Front);
         }
     });
@@ -521,7 +551,6 @@ fn main() -> Result<()> {
             render: render.clone(),
             sound,
             visible: Cell::new(true),
-            home: Cell::new(false),
             shown: Cell::new(false),
             games: RefCell::default(),
             paused_for: RefCell::default(),
@@ -535,7 +564,7 @@ fn main() -> Result<()> {
         app.register_hotkey();
         APP.with(|cell| cell.set(app).unwrap_or_else(|_| unreachable!("set only here")));
         connect_input(&render, &active);
-        with_app(App::apply);
+        with_app(App::start);
         // Without it, the island comes back a moment later
         let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
         SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_front), 0, 0, flags);

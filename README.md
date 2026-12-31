@@ -2,7 +2,7 @@
 
 A little cat that follows your mouse around the Windows desktop. It walks and runs after the pointer, swats when you click, plays with a ball of yarn, holds the files you drag, and falls asleep when you leave the mouse alone.
 
-It is written in Rust: a single `.exe` of about 1.6 MB that needs no installer and no extra runtime, and it uses only a few megabytes of memory.
+It is written in Rust: a single `.exe` of about 1.7 MB that needs no installer and no extra runtime, and it uses only a few megabytes of memory.
 
 ## Install
 
@@ -40,9 +40,10 @@ Click the icon to show or hide the cat. Right-click it for the menu:
 | Feed the cat | Fills the bowl on the island and calls the cat to it |
 | Island corner and size | Chooses the corner of the screen for the island and makes it bigger or smaller |
 | Day and night | Makes day and night on the island follow the clock, or keeps it always day or always night |
+| Holidays | Decorates the island for holidays by the date, for one you choose, or not at all |
 | Cat bed | Chooses where the cat sleeps on the island: on a cushion or in a cardboard house |
 | Show cat | Shows or hides the cat |
-| Pause in games and full-screen apps | Hides the cat while one is in front |
+| Pause in games and full-screen apps | Hides the cat and its island while one is in front, so they take nothing from the game, and gives the hotkey back to it |
 | Set island hotkey… | Records a key combination that sends the cat to its island and back |
 | Start with Windows | Opens the app when you sign in |
 | Quit | Closes the app |
@@ -50,17 +51,22 @@ Click the icon to show or hide the cat. Right-click it for the menu:
 Things to try:
 
 - **Click**, **scroll** or **shake the mouse** and watch the cat react.
+- **Stroke the cat:** move the mouse slowly onto its body, then to and fro. It closes its eyes, purrs and shows hearts, even in its sleep. This works on the island too.
 - **Drag the yarn** and let go to make it roll.
 - **Drag a file** on the desktop or in File Explorer, and the cat holds it.
 - **Press the volume keys** to make the cat meow. The volume pill at the left edge is a toy; Windows changes the real volume as usual.
 
 ### The island
 
-Press the hotkey, or choose **Cat island** in the menu, and the cat runs to a small island in a corner of the desktop. There it lives on its own: it strolls, hunts and carries the yarn, sits, naps on its cushion or in a cardboard house, sharpens its claws on the scratching board, eats from its bowl and sometimes rolls about. What it does next is random, and the more it plays, the sooner it gets sleepy. Press the hotkey again to call it back to the mouse.
+Press the hotkey, or choose **Cat island** in the menu, and the cat runs to a small island in a corner of the desktop. There it lives on its own: it strolls, hunts and carries the yarn, sits, naps on its cushion or in a cardboard house, sharpens its claws on the scratching board, eats from its bowl, stalks the butterfly and sometimes rolls about. What it does next is random, and the more it plays, the sooner it gets sleepy. Press the hotkey again to call it back to the mouse. If you quit the app or turn off the computer while the cat is on its island, it goes back there the next time.
 
 A full bowl lasts for about four meals. When it's empty, the cat sits down in front of it and meows. Choose **Feed the cat** in the menu to fill it.
 
+By day a butterfly flies about and rests on the flowers. The cat sneaks up to it and pounces, but the butterfly always gets away in time. At night there are fireflies instead. They stay away if animations are turned off in Windows.
+
 The island has day and night. By your computer's clock, the sun rises from 5 to 7 and sets from 17 to 19, and at night a lantern lights up in the tree. The cat plays most around sunrise and sunset, and sleeps more at night. Choose **Day and night** in the menu if you want it to stay the same.
+
+The island dresses up for holidays: New Year (29 December to 2 January), Tết (from a week before to its seventh day), Halloween (25 to 31 October) and Christmas (18 to 26 December). In the night of the new year and of Tết there are fireworks from 19:00 to 2:00, most of them right after midnight. To see a holiday at any time, choose it under **Holidays** in the menu; New Year and Tết then have fireworks every night.
 
 The island lies on the desktop, so your other windows cover it. While one hides it completely, the cat rests and uses almost no processor time. The island grows with the cat's size and always has yarn, even when **Show yarn** is off.
 
@@ -129,7 +135,8 @@ cargo test --release -- --ignored --nocapture frame_cost
 | `main.rs`, `tray.rs`, `recorder.rs`, `settings.rs` | The app: icon, menu, hotkey window and settings |
 | `mouse.rs`, `probe.rs`, `games.rs` | What happens in Windows: mouse, files, menus and full-screen apps |
 | `stage.rs`, `cat.rs`, `yarn.rs`, `clips.rs` | How the cat and the yarn behave and move |
-| `island.rs`, `daylight.rs`, `pilot.rs` | The island, its day and night, and what the cat decides to do there |
+| `petting.rs` | Notices when the mouse strokes the cat |
+| `island.rs`, `daylight.rs`, `butterfly.rs`, `holiday.rs`, `decor.rs`, `fireworks.rs`, `pilot.rs` | The island, its day and night, the butterfly and the fireflies, its holidays, and what the cat decides to do there |
 | `rig.rs`, `shape.rs`, `coat.rs`, `patches.rs`, `face.rs`, `effects.rs` | What the cat looks like |
 | `render.rs`, `painter.rs`, `draw.rs`, `window.rs`, `desktop.rs` | Drawing each frame on the screen |
 | `sound.rs` | Sounds |

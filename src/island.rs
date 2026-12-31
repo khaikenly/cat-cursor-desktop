@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     cat::{EAT_YAW, REACH},
     daylight::Light,
+    decor,
+    holiday::Holiday,
     math::smooth,
     ops::{Line, Ops},
     rig::{CE, SE},
@@ -96,6 +98,8 @@ pub struct Island {
     pub food: u32,
     pub light: Light,
     pub bed: Bed,
+    /// What it's decorated for
+    pub holiday: Option<Holiday>,
 }
 
 impl Island {
@@ -114,7 +118,7 @@ impl Island {
             Corner::TopRight => (right, top),
             Corner::TopLeft => (left, top),
         };
-        Self { x, z: y / SE, r, cat, food: FULL, light: Light::DAY, bed: Bed::Cushion }
+        Self { x, z: y / SE, r, cat, food: FULL, light: Light::DAY, bed: Bed::Cushion, holiday: None }
     }
 
     /// How far from the middle the paws may go. The body is behind them, on
@@ -299,8 +303,9 @@ impl Island {
         [-1.35, -0.93, -0.5].map(off).into_iter().fold(f64::MAX, f64::min)
     }
 
-    /// In a unit of its own; also returns how many page pixels that is
-    pub fn draw(&self) -> (Ops, f64) {
+    /// What stands on it in the unit of the drawing: the bed, the board and the
+    /// bowl with their sizes
+    fn furniture(&self) -> (Furniture, (P, f64), (P, f64)) {
         let unit = self.r / DRAWN;
         let on_floor = |(x, z): P| ((x - self.x) / unit, (z - self.z) / unit * SE);
         let bed = match self.bed {
@@ -312,7 +317,20 @@ impl Island {
         };
         let board = (on_floor(self.board()), self.board_size() / unit);
         let bowl = (on_floor(self.bowl()), self.bowl_size().0 / unit);
-        (draw(&bed, board, bowl, self.food, self.light), unit)
+        (bed, board, bowl)
+    }
+
+    /// In a unit of its own; also returns how many page pixels that is
+    pub fn draw(&self) -> (Ops, f64) {
+        let (bed, board, bowl) = self.furniture();
+        (draw(&bed, board, bowl, self.food, self.light, self.holiday), self.r / DRAWN)
+    }
+
+    /// Where the flowers are that can be seen, on the floor
+    pub fn flowers(&self) -> Vec<P> {
+        let (unit, (bed, board, bowl)) = (self.r / DRAWN, self.furniture());
+        let seen = FLOWERS.into_iter().filter(|(p, _)| !is_covered(*p, &bed, board, bowl));
+        seen.map(|((x, y), _)| (self.x + x * unit, self.z + y * unit / SE)).collect()
     }
 }
 
@@ -324,9 +342,6 @@ const ROCK: u32 = 0xA57B57;
 const ROCK_DARK: u32 = 0x84603F;
 const ROCK_LIGHT: u32 = 0xBF9670;
 const TRUNK: u32 = 0x8A5F42;
-const LEAVES: u32 = 0x5E9F4E;
-const LEAVES_LIGHT: u32 = 0x7DBC62;
-const LEAVES_DARK: u32 = 0x4C8741;
 const CUSHION: u32 = 0xE98A76;
 const CUSHION_LIGHT: u32 = 0xF4AE9C;
 const CUSHION_DARK: u32 = 0xC96B5A;
@@ -366,12 +381,12 @@ const UNDERSIDE: [P; 11] = [
 ];
 
 /// The tree stands at the back, outside the cat's way
-const TREE: P = (-112.0, -50.0);
+pub const TREE: P = (-112.0, -50.0);
 const CROWN: [(P, f64); 4] =
     [((-23.0, -72.0), 27.0), ((22.0, -76.0), 25.0), ((0.0, -96.0), 29.0), ((2.0, -66.0), 26.0)];
 
 /// The middle of the lantern, which hangs from the tree
-const LANTERN: P = (TREE.0 + 32.0, TREE.1 - 37.0);
+pub const LANTERN: P = (TREE.0 + 32.0, TREE.1 - 37.0);
 /// How far its light reaches on the floor
 const LIT: f64 = 96.0;
 
@@ -395,19 +410,19 @@ const FLOWERS: [(P, u32); 6] = [
     ((-8.0, -62.0), 0xF7C6D9),
 ];
 
-fn ellipse(at: P, rx: f64, ry: f64) -> Line {
+pub fn ellipse(at: P, rx: f64, ry: f64) -> Line {
     let mut line = Line::default();
     line.ellipse(at, rx, ry);
     line
 }
 
-fn curve(points: &[P]) -> Line {
+pub fn curve(points: &[P]) -> Line {
     let mut line = Line::default();
     line.curve(points);
     line
 }
 
-fn between(from: P, to: P) -> Line {
+pub fn between(from: P, to: P) -> Line {
     let mut line = Line::default();
     line.points([from, to]);
     line
@@ -449,7 +464,7 @@ fn trunk() -> Line {
     line
 }
 
-fn crown(grow: f64, by: P) -> Line {
+pub fn crown(grow: f64, by: P) -> Line {
     let mut line = Line::default();
     for ((x, y), r) in CROWN {
         line.ellipse((TREE.0 + x + by.0, TREE.1 + y + by.1), r + grow, r + grow);
@@ -458,28 +473,33 @@ fn crown(grow: f64, by: P) -> Line {
 }
 
 /// The lantern without its light
-fn lantern() -> Line {
+fn lantern(holiday: Option<Holiday>) -> Line {
+    if let Some(line) = decor::lantern(holiday) {
+        return line;
+    }
     let (x, y) = LANTERN;
     let mut line = Line::default();
     line.pill([x - 6.5, y - 9.0, x + 6.5, y + 9.0], 4.5);
     line
 }
 
-fn draw_lantern(out: &mut Ops, light: Light) {
+fn draw_lantern(out: &mut Ops, light: Light, holiday: Option<Holiday>) {
     let (x, y) = LANTERN;
     let lamp = light.lamp();
-    let bar = |out: &mut Ops, top: f64, bottom: f64, wide: f64| {
-        let mut line = Line::default();
-        line.pill([x - wide, y + top, x + wide, y + bottom], 1.3);
-        out.fill(line, light.on(METAL, 0.3), 1.0);
-    };
-    bar(out, -24.0, -10.0, 1.3);
-    bar(out, -12.0, -8.0, 3.2);
-    out.fill(lantern(), light.on(GLASS, 0.0), 1.0);
-    out.fill(lantern(), GLOW, lamp);
-    out.fill(ellipse((x, y + 1.0), 3.6, 5.2), 0xFFF6D8, 0.35 + 0.65 * lamp);
-    bar(out, -10.0, -6.6, 7.0);
-    bar(out, 6.6, 10.0, 7.0);
+    if !decor::draw_lantern(out, holiday, light) {
+        let bar = |out: &mut Ops, top: f64, bottom: f64, wide: f64| {
+            let mut line = Line::default();
+            line.pill([x - wide, y + top, x + wide, y + bottom], 1.3);
+            out.fill(line, light.on(METAL, 0.3), 1.0);
+        };
+        bar(out, -24.0, -10.0, 1.3);
+        bar(out, -12.0, -8.0, 3.2);
+        out.fill(lantern(None), light.on(GLASS, 0.0), 1.0);
+        out.fill(lantern(None), GLOW, lamp);
+        out.fill(ellipse((x, y + 1.0), 3.6, 5.2), 0xFFF6D8, 0.35 + 0.65 * lamp);
+        bar(out, -10.0, -6.6, 7.0);
+        bar(out, 6.6, 10.0, 7.0);
+    }
     // Many faint rings make a soft edge
     for i in 1..=RINGS {
         let r = 9.0 + 25.0 * f64::from(i) / f64::from(RINGS);
@@ -739,12 +759,29 @@ fn draw_house(out: &mut Ops, (x, y): P, scale: f64, back: f64) {
     }
 }
 
-fn draw(bed: &Furniture, (board, board_size): (P, f64), (bowl, bowl_radius): (P, f64), food: u32, light: Light) -> Ops {
+/// Whether something stands on this bit of grass or right next to it
+fn is_covered(p: P, bed: &Furniture, (board, board_size): (P, f64), (bowl, bowl_radius): (P, f64)) -> bool {
+    let away = |from: P| (p.0 - from.0).hypot((p.1 - from.1) / SE);
+    let in_bed = match *bed {
+        Furniture::Cushion(at, r) => away(at) < r + 12.0,
+        Furniture::House((x, y), scale, back) => {
+            (p.0 - x).abs() < House::HALF * scale + 8.0 && (y - back - 60.0..y + 8.0).contains(&p.1)
+        }
+    };
+    in_bed || away(board) < board_size + 14.0 || away(bowl) < bowl_radius + 14.0
+}
+
+fn draw(bed: &Furniture, board: (P, f64), bowl: (P, f64), food: u32, light: Light, holiday: Option<Holiday>) -> Ops {
     let mut out = Ops::default();
 
     // The same light rim as the cat and the yarn have
     const RIM: f64 = 9.0;
-    for line in [curve(&UNDERSIDE), curve(&fringe()), curve(&floor()), trunk(), crown(0.0, (0.0, 0.0)), lantern()] {
+    for line in
+        [curve(&UNDERSIDE), curve(&fringe()), curve(&floor()), trunk(), decor::leaves(holiday), lantern(holiday)]
+    {
+        out.stroke(line, STICKER, 1.0, RIM);
+    }
+    for line in decor::outlines(holiday) {
         out.stroke(line, STICKER, 1.0, RIM);
     }
     if let Furniture::House(at, scale, back) = *bed {
@@ -781,17 +818,10 @@ fn draw(bed: &Furniture, (board, board_size): (P, f64), (bowl, bowl_radius): (P,
     for (at, rx) in [((-64.0, 22.0), 74.0), ((96.0, 38.0), 56.0), ((20.0, -48.0), 60.0)] {
         out.fill(ellipse(at, rx, rx * SE), GRASS_LIGHT, 0.6);
     }
+    decor::draw_ground(&mut out, holiday);
     out.clip = None;
-    let hidden = |p: P| {
-        let away = |from: P| (p.0 - from.0).hypot((p.1 - from.1) / SE);
-        let in_bed = match *bed {
-            Furniture::Cushion(at, r) => away(at) < r + 12.0,
-            Furniture::House((x, y), scale, back) => {
-                (p.0 - x).abs() < House::HALF * scale + 8.0 && (y - back - 60.0..y + 8.0).contains(&p.1)
-            }
-        };
-        in_bed || away(board) < board_size + 14.0 || away(bowl) < bowl_radius + 14.0
-    };
+    let hidden = |p: P| is_covered(p, bed, board, bowl);
+    let ((board, board_size), (bowl, bowl_radius)) = (board, bowl);
     for (x, y) in TUFTS.into_iter().filter(|p| !hidden(*p)) {
         for lean in [-4.5, 0.0, 4.5_f64] {
             out.stroke(between((x + lean * 0.5, y), (x + lean, y - 8.0 + lean.abs() * 0.5)), GRASS_DARK, 1.0, 2.2);
@@ -817,13 +847,8 @@ fn draw(bed: &Furniture, (board, board_size): (P, f64), (bowl, bowl_radius): (P,
     out.fill(ellipse((x + 10.0, y + 4.0), 40.0, 40.0 * SE), 0, 0.13);
     out.fill(trunk(), TRUNK, 1.0);
     out.stroke(between((x + 1.0, y - 40.0), (x + 12.0, y - 58.0)), TRUNK, 1.0, 5.0);
-    out.fill(crown(0.0, (0.0, 0.0)), LEAVES_DARK, 1.0);
-    out.clip = out.list.last().map(|op| op.path.clone());
-    out.fill(crown(-1.0, (-3.0, -6.0)), LEAVES, 1.0);
-    for (at, r) in [((-26.0, -84.0), 12.0), ((-4.0, -110.0), 15.0), ((20.0, -88.0), 9.0)] {
-        out.fill(ellipse((x + at.0, y + at.1), r, r * 0.8), LEAVES_LIGHT, 1.0);
-    }
-    out.clip = None;
+    decor::draw_crown(&mut out, holiday);
+    decor::draw_foot(&mut out, holiday);
 
     draw_bowl(&mut out, bowl, bowl_radius, food);
     shine(&mut out, light);
@@ -841,7 +866,8 @@ fn draw(bed: &Furniture, (board, board_size): (P, f64), (bowl, bowl_radius): (P,
         // white
         op.color = Light { dusk: 0.5 * light.dusk, dark: 0.5 * light.dark }.on(STICKER, 0.0);
     }
-    draw_lantern(&mut out, light);
+    draw_lantern(&mut out, light, holiday);
+    decor::draw_glow(&mut out, holiday, light);
     out
 }
 
@@ -861,11 +887,15 @@ mod tests {
                     // The lantern's light needs room too
                     island.light = Light::NIGHT;
                     island.bed = [Bed::Cushion, Bed::House][i % 2];
-                    let (ops, unit) = island.draw();
-                    let place = Place { x: island.x, y: island.z * SE, scale: unit };
-                    let [l, t, r, b] = bounds(&ops.list, place).unwrap();
-                    let fits = l >= 0.0 && r <= page.0 && b <= page.1 && t >= 0.0;
-                    assert!(fits, "{page:?} {size} {corner:?}: {l} {t} {r} {b}");
+                    use Holiday::{Christmas, Halloween, NewYear, Tet};
+                    for holiday in [None, Some(NewYear), Some(Tet), Some(Halloween), Some(Christmas)] {
+                        island.holiday = holiday;
+                        let (ops, unit) = island.draw();
+                        let place = Place { x: island.x, y: island.z * SE, scale: unit };
+                        let [l, t, r, b] = bounds(&ops.list, place).unwrap();
+                        let fits = l >= 0.0 && r <= page.0 && b <= page.1 && t >= 0.0;
+                        assert!(fits, "{page:?} {size} {corner:?} {holiday:?}: {l} {t} {r} {b}");
+                    }
                 }
             }
         }
